@@ -35,12 +35,39 @@ def auto_detect_port() -> str:
     raise RuntimeError("No Espressif USB Serial/JTAG device found (/dev/ttyACM*)")
 
 
+def open_usb_serial(port: str) -> serial.Serial:
+    """Open Espressif USB Serial/JTAG without toggling DTR/RTS reset lines."""
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = 115200
+    ser.timeout = 0.2
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    return ser
+
+
+def sync_prompt(ser: serial.Serial, timeout_s: float = 6.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    buf = bytearray()
+    while time.monotonic() < deadline:
+        ser.write(b"\r\n")
+        ser.flush()
+        t_wait = time.monotonic() + 0.4
+        while time.monotonic() < t_wait:
+            chunk = ser.read(ser.in_waiting or 1)
+            if chunk:
+                buf.extend(chunk)
+        if buf.rstrip(b" \r\n").endswith(b"sigcap>"):
+            # Drain any straggler bytes
+            time.sleep(0.1)
+            ser.read(ser.in_waiting or 0)
+            return
+    raise RuntimeError(f"Timed out waiting for 'sigcap> ' prompt (got {len(buf)} bytes)")
+
+
 def send_command(ser: serial.Serial, cmd: str, timeout_s: float = 15.0) -> str:
     ser.reset_input_buffer()
-    ser.write(b"\r\n")
-    time.sleep(0.15)
-    ser.reset_input_buffer()
-
     ser.write((cmd.strip() + "\r\n").encode("utf-8"))
     ser.flush()
 
@@ -50,14 +77,14 @@ def send_command(ser: serial.Serial, cmd: str, timeout_s: float = 15.0) -> str:
         chunk = ser.read(ser.in_waiting or 1)
         if chunk:
             buf.extend(chunk)
-            if buf.endswith(b"sigcap> "):
+            if buf.rstrip(b" \r\n").endswith(b"sigcap>"):
                 break
     text = buf.decode("utf-8", errors="replace").replace("\r\n", "\n")
     # Strip echoed command and trailing prompt
     lines = text.splitlines()
-    if lines and lines[0].strip().endswith(cmd.strip()):
+    while lines and (lines[0].strip() == "" or lines[0].strip().endswith(cmd.strip())):
         lines = lines[1:]
-    if lines and lines[-1].strip() == "sigcap>":
+    while lines and (lines[-1].strip() == "" or lines[-1].strip() == "sigcap>"):
         lines = lines[:-1]
     return "\n".join(lines)
 
@@ -95,7 +122,11 @@ def decode_b64_capture(text: str):
     if calc_hcrc != header_crc:
         raise RuntimeError(f"Header CRC mismatch: calc=0x{calc_hcrc:08X} rx=0x{header_crc:08X}")
 
-    payload = b"".join(base64.b64decode(ln) for ln in body[1:] if ln)
+    payload = b"".join(
+        base64.b64decode(ln[2:], validate=True)
+        for ln in body[1:]
+        if ln.startswith("D:")
+    )
     expected_bytes = sample_count * 4
     if len(payload) != expected_bytes:
         raise RuntimeError(f"Payload size mismatch: got {len(payload)}, expected {expected_bytes}")
@@ -151,7 +182,8 @@ def main() -> int:
     port = args.port or auto_detect_port()
     print(f"Using USB Serial/JTAG port: {port}", file=sys.stderr)
 
-    with serial.Serial(port, baudrate=115200, timeout=0.2) as ser:
+    with open_usb_serial(port) as ser:
+        sync_prompt(ser, timeout_s=6.0)
         if args.cmd:
             for c in args.cmd:
                 print(f">>> {c}")

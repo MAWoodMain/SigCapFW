@@ -382,12 +382,16 @@ void ads8681w_print_regs(const ads8681w_t *dev, const ads8681w_regs_t *regs)
            regs->range_sel,
            ads8681w_range_name((uint8_t)(regs->range_sel & 0x0Fu)),
            (regs->range_sel & ADS8681W_RANGE_INTREF_DIS) ? "DISABLED" : "ENABLED");
-    printf("  ALARM      (0x20)     : 0x%04X (ACT_VDD_L=%u ACT_VDD_H=%u ACT_IN_L=%u ACT_IN_H=%u OVW=%u)\n",
+    printf("  ALARM      (0x20)     : 0x%04X (ACT: VDD_L=%u VDD_H=%u IN_L=%u IN_H=%u | TRP: VDD_L=%u VDD_H=%u IN_L=%u IN_H=%u | OVW=%u)\n",
            regs->alarm,
            (unsigned)((regs->alarm >> 15) & 1u),
            (unsigned)((regs->alarm >> 14) & 1u),
            (unsigned)((regs->alarm >> 11) & 1u),
            (unsigned)((regs->alarm >> 10) & 1u),
+           (unsigned)((regs->alarm >> 7) & 1u),
+           (unsigned)((regs->alarm >> 6) & 1u),
+           (unsigned)((regs->alarm >> 5) & 1u),
+           (unsigned)((regs->alarm >> 4) & 1u),
            (unsigned)(regs->alarm & 1u));
 }
 

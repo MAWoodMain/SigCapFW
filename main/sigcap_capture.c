@@ -350,7 +350,9 @@ esp_err_t sigcap_capture_run(ads8681w_t *adc_i, ads8681w_t *adc_v,
             uint32_t c_conv = esp_cpu_get_cycle_count();
             GPIO.out_w1ts = cs_mask;
 
-            if (i > 0) {
+            if (i == 0) {
+                next_cyc = c_conv;
+            } else {
                 uint32_t dt = (uint32_t)(c_conv - prev_cyc);
                 if (dt < min_dt_cyc) min_dt_cyc = dt;
                 if (dt > max_dt_cyc) max_dt_cyc = dt;
@@ -495,7 +497,7 @@ esp_err_t sigcap_capture_export_b64(const sigcap_capture_result_t *res, const si
         if (chunk > 48u) chunk = 48u;
         mbedtls_base64_encode(b64_line, sizeof(b64_line), &olen, raw + off, chunk);
         b64_line[olen] = '\0';
-        printf("%s\n", (char *)b64_line);
+        printf("D:%s\n", (char *)b64_line);
         off += chunk;
         lines++;
         if ((lines & 0x3Fu) == 0) {

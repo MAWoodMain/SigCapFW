@@ -24,15 +24,27 @@ static temperature_sensor_handle_t s_temp_handle = NULL;
 esp_err_t sigcap_platform_init(void)
 {
     /* GPIO1: TPS2116 ST (externally pulled up to 3.3 V by R35; low = USB, high = IRM) */
-    /* GPIO0: SW2 BOOT (input only) */
-    const gpio_config_t in_cfg = {
-        .pin_bit_mask = (1ULL << SIGCAP_GPIO_PWR_MUX_ST) | (1ULL << SIGCAP_GPIO_BOOT),
+    const gpio_config_t mux_cfg = {
+        .pin_bit_mask = (1ULL << SIGCAP_GPIO_PWR_MUX_ST),
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    esp_err_t err = gpio_config(&in_cfg);
+    esp_err_t err = gpio_config(&mux_cfg);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    /* GPIO0: SW2 BOOT (no external pull-up on REV A PCB; keep ESP32-S3 internal pull-up enabled) */
+    const gpio_config_t boot_cfg = {
+        .pin_bit_mask = (1ULL << SIGCAP_GPIO_BOOT),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    err = gpio_config(&boot_cfg);
     if (err != ESP_OK) {
         return err;
     }
