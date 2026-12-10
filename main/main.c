@@ -12,6 +12,7 @@
 #include "sigcap_cli.h"
 #include "sigcap_platform.h"
 #include "sigcap_selftest.h"
+#include "sigcap_state.h"
 #include "sigcap_wifi.h"
 
 static const char *TAG = "sigcap_main";
@@ -23,9 +24,17 @@ static sigcap_cal_t g_cal;
 void app_main(void)
 {
     /* Brief settle so host USB Serial/JTAG terminal catches boot banner */
-    vTaskDelay(pdMS_TO_TICKS(300));
+    vTaskDelay(pdMS_TO_TICKS(250));
 
-    /* Initialize NVS (needed for calibration persistence and optional Wi-Fi) */
+    /* Keep noisy driver INFO logs quiet so WebSerial framing stays clean */
+    esp_log_level_set("wifi", ESP_LOG_WARN);
+    esp_log_level_set("wifi_init", ESP_LOG_WARN);
+    esp_log_level_set("phy_init", ESP_LOG_WARN);
+    esp_log_level_set("pp", ESP_LOG_WARN);
+    esp_log_level_set("net80211", ESP_LOG_WARN);
+    esp_log_level_set("esp_netif_lwip", ESP_LOG_WARN);
+
+    /* Initialize NVS (calibration + persistent Wi-Fi credentials) */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -71,8 +80,8 @@ void app_main(void)
     /* Allocate 1 MiB (262,144 sample pairs) capture buffer in PSRAM */
     ESP_ERROR_CHECK(sigcap_capture_init(262144u));
 
-    /* Bind optional Wi-Fi HTTP telemetry (Wi-Fi remains powered OFF until requested) */
-    sigcap_wifi_bind(&g_adc_current, &g_adc_voltage, &g_cal);
+    /* Initialize shared hardware mutex & Core-1 capture runner */
+    ESP_ERROR_CHECK(sigcap_state_init(&g_adc_current, &g_adc_voltage, &g_cal));
 
     /* Print initial platform banner */
     sigcap_platform_info_t pinfo;
@@ -86,7 +95,10 @@ void app_main(void)
              SIGCAP_I_ADC_REF, esp_err_to_name(ei),
              SIGCAP_V_ADC_REF, esp_err_to_name(ev));
 
-    printf("Type 'help' for commands, or 'selftest' to run the full REV A hardware diagnostic suite.\n");
+    /* Auto-connect Wi-Fi STA + mDNS + HTTP REST/Binary API if credentials saved in NVS */
+    sigcap_wifi_init_boot();
+
+    printf("Type 'help' for commands, 'api status' for JSON (WebSerial), or 'selftest' for HW checks.\n");
 
     /* Start interactive console over Native USB Serial/JTAG */
     ESP_ERROR_CHECK(sigcap_cli_start(&g_adc_current, &g_adc_voltage, &g_cal));

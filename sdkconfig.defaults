@@ -37,6 +37,10 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # Power management / sleep disabled for initial bring-up
 CONFIG_PM_ENABLE=n
 
+# HTTP server: generous header limit for modern browsers (Chrome/GitHub Pages CORS + LNA)
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
+CONFIG_HTTPD_MAX_URI_LEN=512
+
 # Keep logs clean and timestamped
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LOG_COLORS=n

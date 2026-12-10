@@ -51,7 +51,7 @@ def sync_prompt(ser: serial.Serial, timeout_s: float = 6.0) -> None:
     deadline = time.monotonic() + timeout_s
     buf = bytearray()
     while time.monotonic() < deadline:
-        ser.write(b"\r\n")
+        ser.write(b"\n")
         ser.flush()
         t_wait = time.monotonic() + 0.4
         while time.monotonic() < t_wait:
@@ -59,7 +59,6 @@ def sync_prompt(ser: serial.Serial, timeout_s: float = 6.0) -> None:
             if chunk:
                 buf.extend(chunk)
         if buf.rstrip(b" \r\n").endswith(b"sigcap>"):
-            # Drain any straggler bytes
             time.sleep(0.1)
             ser.read(ser.in_waiting or 0)
             return
@@ -68,7 +67,7 @@ def sync_prompt(ser: serial.Serial, timeout_s: float = 6.0) -> None:
 
 def send_command(ser: serial.Serial, cmd: str, timeout_s: float = 15.0) -> str:
     ser.reset_input_buffer()
-    ser.write((cmd.strip() + "\r\n").encode("utf-8"))
+    ser.write((cmd.strip() + "\n").encode("utf-8"))
     ser.flush()
 
     buf = bytearray()

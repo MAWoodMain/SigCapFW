@@ -67,3 +67,17 @@ At ±2.56 V range (`78.125 µV/count`), 1024–4096 pairs:
   - Before enabling Wi-Fi, both U7 and U8 reported `ALARM_REG (0x20) = 0x0000` (all active and tripped alarms clear).
   - After running `wifi scan` on USB power, both U7 and U8 latched `ALARM_REG = 0x0081` (`TRP_VDD_L_FLAG = 1`, `OVW_ALARM = 1`, while `ACTIVE_VDD_L_FLAG = 0`).
   - Interpretation: The brief Wi-Fi TX calibration current pulse on USB power transiently drooped the 5 V `AVDD` rail below the ADS8681W low-AVDD alarm threshold (~4.55 V), without browning out the 3.3 V ESP rail. Keep Wi-Fi off during precision ADC captures on USB power (or validate rail droop with shorter USB cable / IRM-05-5 supply / scope probe on +5 V).
+
+---
+
+## 2026-12-10 — v0.2.0 USB WebSerial JSON & Wi-Fi HTTP/Binary API Verification
+
+- **USB WebSerial JSON API (`api ...`)**: Verified `api log quiet`, `api status`, `api wifi get`, `api wifi scan` (11 APs), `api wifi b64` (NVS persistence with spaces/quotes in SSID, password never echoed), `api wifi clear`, `api adc regs`, `api adc testpat`, `api cal get`, `api capture -f json` (`99,887 SPS/ch`, `0` drops, `0 ns` skew), and `api capture -f b64` (`2048` pairs, CRC-32 `0x9B02B1B5`).
+- **Over-the-air Wi-Fi HTTP + Local Network Access (`sigcap-cd5c` @ `192.168.4.1`)**:
+  - `OPTIONS /api/capture` (with `Origin: https://mawoodmain.github.io`, `Access-Control-Request-Private-Network: true`): **`204 No Content`** with `Access-Control-Allow-Origin: *` and `Access-Control-Allow-Private-Network: true`.
+  - **mDNS**: `sigcap-cd5c.local` resolved to `192.168.4.1` via Linux Avahi (`getent hosts`).
+  - **TX power fix for USB 5 V rail**: Defaulting Wi-Fi max TX power to **`13 dBm`** eliminated the USB `AVDD` droop — both ADCs reported `ALARM_REG = 0x0000` (`TRP_VDD_L_FLAG = 0`) during active Wi-Fi SoftAP + HTTP operation on USB power.
+  - **Core-1 isolated capture during live Wi-Fi**: `POST /api/capture` (`65,536` pairs @ `200 kSPS` LL Dual-SDO) achieved `199,816 SPS/ch` with `0 ns` CS skew and unchanged idle noise (`2066 µVrms` U7, `4407 µVrms` U8).
+  - **Raw binary download**: `GET /api/capture/binary` transferred `262,212` bytes (`68 B` header + `262,144 B` payload) in `804.5 ms` (`0.31 MB/s`) with both `header_crc32` and `payload_crc32` (`0x3FA5FFE3`) verified.
+  - **CSV & REST endpoints**: Verified `GET /api/capture/csv`, `GET /api/adc/regs`, `GET /api/adc/read`, `POST /api/adc/testpat`, `GET /api/cal`, `GET /api/wifi`, and `GET /api/wifi/scan`.
+
