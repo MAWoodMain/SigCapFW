@@ -1,0 +1,19 @@
+# ESP-IDF build artifacts
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+
+# Host unit tests
+test_host/test_proto
+test_host/*.o
+
+# Python / editor
+__pycache__/
+*.pyc
+.venv/
+.vscode/
+.idea/
+*.swp
+*~

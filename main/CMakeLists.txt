@@ -1,0 +1,28 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "ads8681w_proto.c"
+        "ads8681w.c"
+        "sigcap_platform.c"
+        "sigcap_cal.c"
+        "sigcap_capture.c"
+        "sigcap_selftest.c"
+        "sigcap_wifi.c"
+        "sigcap_cli.c"
+    INCLUDE_DIRS
+        "."
+    PRIV_REQUIRES
+        console
+        driver
+        esp_driver_gpio
+        esp_driver_spi
+        esp_driver_tsens
+        esp_http_server
+        esp_netif
+        esp_psram
+        esp_timer
+        esp_wifi
+        mbedtls
+        nvs_flash
+        spi_flash
+)
