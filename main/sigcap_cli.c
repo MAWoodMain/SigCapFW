@@ -591,6 +591,18 @@ static int cmd_api(int argc, char **argv)
                 o = sigcap_json_error("adc_config_failed", esp_err_to_name(ei != ESP_OK ? ei : ev));
                 rc = 1;
             }
+        } else if (strcmp(argv[2], "clear_alarms") == 0) {
+            esp_err_t ei = ads8681w_clear_alarms(s_adc_i, NULL, NULL);
+            esp_err_t ev = ads8681w_clear_alarms(s_adc_v, NULL, NULL);
+            ads8681w_regs_t ri, rv;
+            if (ei == ESP_OK && ev == ESP_OK &&
+                ads8681w_dump_regs(s_adc_i, &ri) == ESP_OK &&
+                ads8681w_dump_regs(s_adc_v, &rv) == ESP_OK) {
+                o = sigcap_json_adc_regs(&ri, &rv);
+            } else {
+                o = sigcap_json_error("adc_clear_failed", esp_err_to_name(ei != ESP_OK ? ei : ev));
+                rc = 1;
+            }
         } else if (strcmp(argv[2], "testpat") == 0) {
             bool ok_i = sigcap_selftest_adc_patterns(s_adc_i, false);
             bool ok_v = sigcap_selftest_adc_patterns(s_adc_v, false);
@@ -600,7 +612,7 @@ static int cmd_api(int argc, char **argv)
             cJSON_AddBoolToObject(o, "voltage_ok", ok_v);
             rc = (ok_i && ok_v) ? 0 : 1;
         } else {
-            o = sigcap_json_error("bad_cmd", "Use: api adc regs|config <ir> <vr>|testpat");
+            o = sigcap_json_error("bad_cmd", "Use: api adc regs|config <ir> <vr>|clear_alarms|testpat");
             rc = 1;
         }
         sigcap_state_unlock();

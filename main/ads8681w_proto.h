@@ -68,6 +68,12 @@ extern "C" {
 #define ADS8681W_RANGE_UNI_1_50_VREF    0x000Au /* 0..6.144 V */
 #define ADS8681W_RANGE_UNI_1_25_VREF    0x000Bu /* 0..5.120 V */
 
+/* RST_PWRCTL_REG (0x04) fields */
+#define ADS8681W_RST_PWRCTL_WKEY_VAL    0x6900u /* WKEY=0x69 unlocks low byte writes */
+#define ADS8681W_RST_PWRCTL_VDD_AL_DIS  (1u << 5)
+#define ADS8681W_RST_PWRCTL_IN_AL_DIS   (1u << 4)
+#define ADS8681W_RST_PWRCTL_RSTN_APP    (1u << 2)
+
 /* ALARM_REG (0x20) fields */
 #define ADS8681W_ALARM_ACTIVE_VDD_L     (1u << 15)
 #define ADS8681W_ALARM_ACTIVE_VDD_H     (1u << 14)

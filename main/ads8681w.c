@@ -442,6 +442,64 @@ esp_err_t ads8681w_configure_defaults(ads8681w_t *dev)
         err = ads8681w_bb_read16_single(dev, &dummy, NULL);
         if (err != ESP_OK) return err;
     }
+
+    /* Clear any power-on / transient tripped alarm latches after defaults are applied */
+    (void)ads8681w_clear_alarms(dev, NULL, NULL);
+    return ESP_OK;
+}
+
+esp_err_t ads8681w_clear_alarms(ads8681w_t *dev, uint16_t *before_out, uint16_t *after_out)
+{
+    if (!dev || !dev->initialized) return ESP_ERR_INVALID_STATE;
+    if (dev->transport != ADS8681W_TRANSPORT_BITBANG) {
+        esp_err_t err = ads8681w_exit_spi(dev);
+        if (err != ESP_OK) return err;
+    }
+
+    /* 1st read of ALARM_REG (0x20) returns prior state and clears clear-on-read tripped flags */
+    uint16_t before = 0;
+    esp_err_t err = ads8681w_read_reg16(dev, ADS8681W_REG_ALARM, &before);
+    if (err != ESP_OK) return err;
+
+    /* Run two fresh conversions so the ADC re-evaluates live AVDD/AIN */
+    for (int i = 0; i < 2; ++i) {
+        uint16_t dummy = 0;
+        err = ads8681w_bb_read16_single(dev, &dummy, NULL);
+        if (err != ESP_OK) return err;
+    }
+
+    /* 2nd read verifies whether the tripped latch is now clear */
+    uint16_t after = 0;
+    err = ads8681w_read_reg16(dev, ADS8681W_REG_ALARM, &after);
+    if (err != ESP_OK) return err;
+
+    /*
+     * If a sticky TRP_VDD_* flag remained set while ACTIVE_VDD_* is 0, pulse
+     * VDD_AL_DIS (1 -> 0) via WKEY=0x69 in RST_PWRCTL_REG (0x04) to reset the
+     * internal VDD alarm latch, then re-read.
+     */
+    const uint16_t active_mask = ADS8681W_ALARM_ACTIVE_VDD_L | ADS8681W_ALARM_ACTIVE_VDD_H |
+                                 ADS8681W_ALARM_ACTIVE_IN_L  | ADS8681W_ALARM_ACTIVE_IN_H;
+    const uint16_t tripped_mask = ADS8681W_ALARM_TRP_VDD_L | ADS8681W_ALARM_TRP_VDD_H |
+                                  ADS8681W_ALARM_TRP_IN_L  | ADS8681W_ALARM_TRP_IN_H |
+                                  ADS8681W_ALARM_OVW;
+    if ((after & tripped_mask) != 0u && (after & active_mask) == 0u) {
+        (void)ads8681w_write_reg16(dev, ADS8681W_REG_RST_PWRCTL,
+            ADS8681W_RST_PWRCTL_WKEY_VAL | ADS8681W_RST_PWRCTL_VDD_AL_DIS | ADS8681W_RST_PWRCTL_IN_AL_DIS);
+        uint16_t dummy = 0;
+        (void)ads8681w_bb_read16_single(dev, &dummy, NULL);
+        (void)ads8681w_write_reg16(dev, ADS8681W_REG_RST_PWRCTL, ADS8681W_RST_PWRCTL_WKEY_VAL);
+        for (int i = 0; i < 2; ++i) {
+            (void)ads8681w_bb_read16_single(dev, &dummy, NULL);
+        }
+        /* One clear-on-read + one verification read */
+        (void)ads8681w_read_reg16(dev, ADS8681W_REG_ALARM, &dummy);
+        err = ads8681w_read_reg16(dev, ADS8681W_REG_ALARM, &after);
+        if (err != ESP_OK) return err;
+    }
+
+    if (before_out) *before_out = before;
+    if (after_out)  *after_out  = after;
     return ESP_OK;
 }
 

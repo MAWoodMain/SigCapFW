@@ -124,6 +124,15 @@ void ads8681w_print_regs(const ads8681w_t *dev, const ads8681w_regs_t *regs);
 esp_err_t ads8681w_configure_defaults(ads8681w_t *dev);
 
 /**
+ * @brief Clear latched ALARM_REG (0x20) tripped flags (TRP_VDD_L/H, TRP_IN_L/H, OVW).
+ *
+ * Reads ALARM_REG to clear clear-on-read latches, runs fresh settling conversions, and
+ * verifies readback (pulsing VDD_AL_DIS via WKEY=0x69 if a sticky tripped latch persists
+ * while no active alarm is present).
+ */
+esp_err_t ads8681w_clear_alarms(ads8681w_t *dev, uint16_t *before_out, uint16_t *after_out);
+
+/**
  * @brief Set RANGE_SEL_REG (0x14) and verify via readback, discarding settling samples.
  */
 esp_err_t ads8681w_set_range(ads8681w_t *dev, uint16_t range_reg_val);

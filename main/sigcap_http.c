@@ -110,6 +110,7 @@ static esp_err_t handle_root(httpd_req_t *req)
         "GET /api/cal",
         "POST /api/cal",
         "POST /api/capture",
+        "GET /api/capture/stream?count=512&rate_hz=20000&mode=ll",
         "GET /api/capture/last",
         "GET /api/capture/binary",
         "GET /api/capture/csv",
@@ -307,6 +308,7 @@ static esp_err_t handle_adc_config(httpd_req_t *req)
     ads8681w_t *av = sigcap_state_adc_v();
     esp_err_t err = ESP_OK;
 
+    bool clear_alarms = cJSON_IsTrue(cJSON_GetObjectItem(body, "clear_alarms"));
     if (cJSON_IsTrue(cJSON_GetObjectItem(body, "reset_defaults"))) {
         err = ads8681w_configure_defaults(ai);
         if (err == ESP_OK) err = ads8681w_configure_defaults(av);
@@ -318,6 +320,10 @@ static esp_err_t handle_adc_config(httpd_req_t *req)
         }
         if (err == ESP_OK && cJSON_IsNumber(vr)) {
             err = ads8681w_set_range(av, (uint16_t)vr->valueint);
+        }
+        if (err == ESP_OK && clear_alarms) {
+            err = ads8681w_clear_alarms(ai, NULL, NULL);
+            if (err == ESP_OK) err = ads8681w_clear_alarms(av, NULL, NULL);
         }
     }
 
@@ -546,6 +552,47 @@ static esp_err_t handle_capture_binary(httpd_req_t *req)
     return err;
 }
 
+/* Single-round-trip low-latency capture + binary stream for rolling views */
+static esp_err_t handle_capture_stream(httpd_req_t *req)
+{
+    uint32_t count   = 512;
+    uint32_t rate_hz = 20000;
+    uint32_t sclk_hz = 20000000;
+    sigcap_capture_mode_t mode = SIGCAP_CAP_MODE_SPI_2SDO_LL;
+
+    char q[160] = {0};
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        char val[32];
+        if (httpd_query_key_value(q, "count", val, sizeof(val)) == ESP_OK) {
+            count = (uint32_t)strtoul(val, NULL, 10);
+        }
+        if (httpd_query_key_value(q, "rate_hz", val, sizeof(val)) == ESP_OK) {
+            rate_hz = (uint32_t)strtoul(val, NULL, 10);
+        }
+        if (httpd_query_key_value(q, "sclk_hz", val, sizeof(val)) == ESP_OK) {
+            sclk_hz = (uint32_t)strtoul(val, NULL, 10);
+        }
+        if (httpd_query_key_value(q, "mode", val, sizeof(val)) == ESP_OK) {
+            mode = parse_mode_str(val);
+        }
+    }
+
+    if (count == 0 || count > sigcap_capture_max_pairs()) {
+        return send_json_resp(req, "400 Bad Request",
+                              sigcap_json_error("invalid_count", "count out of range"));
+    }
+
+    sigcap_capture_result_t res;
+    uint32_t cap_id = 0;
+    esp_err_t err = sigcap_state_capture(mode, count, rate_hz, sclk_hz, &res, &cap_id);
+    if (err != ESP_OK) {
+        return send_json_resp(req, "500 Internal Server Error",
+                              sigcap_json_error("capture_failed", esp_err_to_name(err)));
+    }
+
+    return handle_capture_binary(req);
+}
+
 static esp_err_t handle_capture_csv(httpd_req_t *req)
 {
     if (!sigcap_state_lock(10000)) {
@@ -673,6 +720,7 @@ esp_err_t sigcap_http_start(void)
         {.uri = "/api/cal",            .method = HTTP_GET,     .handler = handle_cal_get},
         {.uri = "/api/cal",            .method = HTTP_POST,    .handler = handle_cal_post},
         {.uri = "/api/capture",        .method = HTTP_POST,    .handler = handle_capture_post},
+        {.uri = "/api/capture/stream", .method = HTTP_GET,     .handler = handle_capture_stream},
         {.uri = "/api/capture/last",   .method = HTTP_GET,     .handler = handle_capture_last},
         {.uri = "/api/capture/binary", .method = HTTP_GET,     .handler = handle_capture_binary},
         {.uri = "/api/capture/csv",    .method = HTTP_GET,     .handler = handle_capture_csv},

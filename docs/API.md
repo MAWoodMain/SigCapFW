@@ -48,6 +48,7 @@ This document specifies the device interfaces intended for browser-based web app
 | `api wifi off` | Stop HTTP server and power off Wi-Fi without erasing saved credentials |
 | `api adc regs` | Dump decoded U7/U8 ADS8681W registers and active/tripped alarm flags |
 | `api adc config <i_range> <v_range>` | Set `RANGE_SEL_REG` (default `4` = ±2.56 V) and verify readback |
+| `api adc clear_alarms` | Clear latched `ALARM_REG` (`0x20`) tripped flags and return verified register dump |
 | `api adc testpat` | Verify single-SDO, parity, dual-SDO bit-bang, SPI 1-SDO, and 20 MHz SPI DIO patterns |
 | `api cal get` | Return current calibration JSON |
 | `api cal zero [i\|v\|both]` | Measure idle offset, save to NVS, return updated calibration |
@@ -83,11 +84,12 @@ Every HTTP response — including wildcard `OPTIONS /*` (`204 No Content`) prefl
 | `DELETE /api/wifi` | — | Clears saved NVS Wi-Fi credentials |
 | `GET /api/adc/regs` | — | Decoded U7/U8 registers and active/tripped alarms |
 | `GET /api/adc/read?n=5` | `n` in `1..64` | Immediate readings (`i_code`, `v_code`, `i_adc_mv`, `v_adc_mv`, `i_amps`, `v_volts`, `tconv_ns`) |
-| `POST /api/adc/config` | `{"i_range":4,"v_range":4}` or `{"reset_defaults":true}` | Updated register dump JSON |
+| `POST /api/adc/config` | `{"i_range":4,"v_range":4}`, `{"reset_defaults":true}`, or `{"clear_alarms":true}` | Updated register dump JSON |
 | `POST /api/adc/testpat` | — | `{"ok":true,"current_ok":true,"voltage_ok":true}` |
 | `GET /api/cal` | — | Current calibration JSON |
 | `POST /api/cal` | `{"action":"zero"\|"scale"\|"reset"\|"set", ...}` | Updated calibration JSON |
 | `POST /api/capture` | `{"count":4096,"rate_hz":100000,"mode":"ll","sclk_hz":20000000}` | Captures into PSRAM on Core 1; returns JSON summary + `capture_id` |
+| `GET /api/capture/stream` | `?count=512&rate_hz=20000&mode=ll&sclk_hz=20000000` | Single-round-trip capture + raw binary stream (ideal for low-latency rolling views) |
 | `GET /api/capture/last` | — | JSON summary of last capture in PSRAM |
 | `GET /api/capture/binary` | — | Raw `application/octet-stream`: 68-byte LE header + `4 * N` bytes LE sample pairs |
 | `GET /api/capture/csv` | — | `text/csv` with metadata comments + scaled samples |
