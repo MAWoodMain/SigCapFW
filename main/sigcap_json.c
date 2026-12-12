@@ -129,6 +129,7 @@ cJSON *sigcap_json_capture_summary(const sigcap_capture_result_t *res, uint32_t 
     cJSON_AddNumberToObject(o, "requested_rate_hz", res->requested_rate_hz);
     cJSON_AddNumberToObject(o, "achieved_rate_hz", res->achieved_rate_hz);
     cJSON_AddNumberToObject(o, "sclk_hz", res->sclk_hz);
+    cJSON_AddNumberToObject(o, "eff_osr", res->eff_osr ? res->eff_osr : 1u);
     cJSON_AddNumberToObject(o, "elapsed_us", res->elapsed_us);
     cJSON_AddNumberToObject(o, "dropped_samples", res->dropped_samples);
     cJSON_AddNumberToObject(o, "rvs_timeouts", res->rvs_timeouts);
@@ -227,6 +228,7 @@ cJSON *sigcap_json_status(void)
     if (sst.valid) {
         cJSON *so = cJSON_AddObjectToObject(root, "stream_stats");
         cJSON_AddNumberToObject(so, "eff_rate_hz", sst.eff_rate_hz);
+        cJSON_AddNumberToObject(so, "eff_osr", sst.eff_osr);
         cJSON_AddNumberToObject(so, "samples_produced", sst.samples_produced);
         cJSON_AddNumberToObject(so, "drop_late", sst.drop_late);
         cJSON_AddNumberToObject(so, "drop_rvs", sst.drop_rvs);

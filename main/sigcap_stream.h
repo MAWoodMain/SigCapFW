@@ -21,17 +21,21 @@ typedef struct sigcap_stream_ctx sigcap_stream_ctx_t;
  *
  * @param adc_i       Current ADC (U7)
  * @param adc_v       Voltage ADC (U8)
- * @param rate_hz     Requested sample rate per channel (500..200000 Hz)
+ * @param rate_hz     Requested output sample rate per channel (500..160000 Hz)
  * @param sclk_hz     SPI clock in Hz (10..26.7 MHz; default 26.7 MHz)
+ * @param osr         Hardware oversampling ratio per output sample (0 = auto, 1 = off, 2..64 = explicit)
  * @param out_ctx     Receives allocated stream handle on ESP_OK
  * @param out_eff_hz  Optional: receives exact timer-quantized sample rate (Hz)
+ * @param out_eff_osr Optional: receives effective oversampling ratio actually applied
  */
 esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
                               ads8681w_t *adc_v,
                               uint32_t rate_hz,
                               uint32_t sclk_hz,
+                              uint32_t osr,
                               sigcap_stream_ctx_t **out_ctx,
-                              uint32_t *out_eff_hz);
+                              uint32_t *out_eff_hz,
+                              uint32_t *out_eff_osr);
 
 /**
  * @brief Blocking read of up to `want_pairs` contiguous pairs from the ring buffer.
@@ -52,6 +56,7 @@ uint32_t sigcap_stream_read(sigcap_stream_ctx_t *ctx,
 typedef struct {
     bool     valid;
     uint32_t eff_rate_hz;
+    uint32_t eff_osr;
     uint32_t samples_produced;
     uint32_t drop_late;
     uint32_t drop_rvs;

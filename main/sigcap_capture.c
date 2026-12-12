@@ -24,6 +24,12 @@ static sigcap_sample_pair_t *s_buf = NULL;
 static size_t s_max_pairs = 0;
 static uint32_t s_last_count = 0;
 static bool s_in_psram = false;
+static uint32_t s_req_osr = 0; /* 0 = auto, 1 = raw, 2..64 = explicit */
+
+void sigcap_capture_set_osr(uint32_t osr)
+{
+    s_req_osr = (osr > 64u) ? 64u : osr;
+}
 
 static inline uint32_t cpu_mhz(void)
 {
@@ -299,6 +305,32 @@ esp_err_t sigcap_capture_run(ads8681w_t *adc_i, ads8681w_t *adc_v,
         spi_dev_t *hw_i = host_to_hw(adc_i->cfg.spi_host);
         spi_dev_t *hw_v = host_to_hw(adc_v->cfg.spi_host);
 
+        /* Compute safe OSR for LL-2SDO finite bursts when rate_hz > 0 (matching stream margin) */
+        uint32_t eff_osr = 1u;
+        uint32_t sub_cyc = 0u;
+        if (use_ll && period_cycles > 0) {
+            const uint32_t mhz = cpu_mhz();
+            uint32_t period_us_x10 = (uint32_t)(((uint64_t)period_cycles * 10ull) / mhz);
+            uint32_t margin_us_x10 = period_us_x10 / 7u;
+            if (margin_us_x10 < 75u)  margin_us_x10 = 75u;
+            if (margin_us_x10 > 250u) margin_us_x10 = 250u;
+            uint32_t max_osr = (period_us_x10 > margin_us_x10 + 25u)
+                                   ? ((period_us_x10 - margin_us_x10) / 25u)
+                                   : 1u;
+            if (max_osr < 1u)  max_osr = 1u;
+            if (max_osr > 64u) max_osr = 64u;
+            eff_osr = (s_req_osr == 0u) ? max_osr : s_req_osr;
+            if (eff_osr < 1u)       eff_osr = 1u;
+            if (eff_osr > max_osr)  eff_osr = max_osr;
+            if (eff_osr > 1u && period_us_x10 > 150u) {
+                uint32_t span_us_x10 = (period_us_x10 > margin_us_x10 + 25u)
+                                           ? (period_us_x10 - margin_us_x10 - 25u)
+                                           : 0u;
+                sub_cyc = (uint32_t)(((uint64_t)(span_us_x10 / (eff_osr - 1u)) * mhz) / 10ull);
+            }
+        }
+        res->eff_osr = eff_osr;
+
         /* Disable interrupts briefly only for short high-rate bursts (< 20 ms) to minimize jitter */
         const bool lock_irq = (use_ll && (rate_hz == 0 || rate_hz >= 100000u) && count <= 16384u);
         portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
@@ -322,39 +354,70 @@ esp_err_t sigcap_capture_run(ads8681w_t *adc_i, ads8681w_t *adc_v,
                 }
             }
 
-            if (!wait_both_rvs_high(rvs_mask, rvs_timeout_cycles)) {
-                timeouts++;
-            }
-
-            uint32_t c_cs_low = esp_cpu_get_cycle_count();
-            GPIO.out_w1tc = cs_mask;
-
             uint16_t ci = 0, cv = 0;
-            if (use_ll) {
-                hw_i->dma_int_clr.trans_done = 1;
-                hw_v->dma_int_clr.trans_done = 1;
-                spi_ll_user_start(hw_i);
-                spi_ll_user_start(hw_v);
-                while (!spi_ll_usr_is_done(hw_i) || !spi_ll_usr_is_done(hw_v)) {}
-                uint32_t wi = hw_i->data_buf[0];
-                uint32_t wv = hw_v->data_buf[0];
-                ci = (uint16_t)(((wi & 0xFFu) << 8) | ((wi >> 8) & 0xFFu));
-                cv = (uint16_t)(((wv & 0xFFu) << 8) | ((wv >> 8) & 0xFFu));
+            uint32_t c_conv = 0;
+            if (use_ll && eff_osr > 1u) {
+                uint32_t sum_i = 0, sum_v = 0;
+                uint32_t sub_next = esp_cpu_get_cycle_count();
+                for (uint32_t k = 0; k < eff_osr; ++k) {
+                    if (k > 0 && sub_cyc > 0) {
+                        sub_next += sub_cyc;
+                        while ((int32_t)(sub_next - esp_cpu_get_cycle_count()) > 0) {}
+                    }
+                    if (!wait_both_rvs_high(rvs_mask, rvs_timeout_cycles)) {
+                        timeouts++;
+                    }
+                    uint32_t c_cs_low = esp_cpu_get_cycle_count();
+                    GPIO.out_w1tc = cs_mask;
+                    hw_i->dma_int_clr.trans_done = 1;
+                    hw_v->dma_int_clr.trans_done = 1;
+                    spi_ll_user_start(hw_i);
+                    spi_ll_user_start(hw_v);
+                    while (!spi_ll_usr_is_done(hw_i) || !spi_ll_usr_is_done(hw_v)) {}
+                    uint32_t wi = hw_i->data_buf[0];
+                    uint32_t wv = hw_v->data_buf[0];
+                    sum_i += (uint32_t)(((wi & 0xFFu) << 8) | ((wi >> 8) & 0xFFu));
+                    sum_v += (uint32_t)(((wv & 0xFFu) << 8) | ((wv >> 8) & 0xFFu));
+                    while ((uint32_t)(esp_cpu_get_cycle_count() - c_cs_low) < acq_min_cycles) {}
+                    if (k == 0) c_conv = esp_cpu_get_cycle_count();
+                    GPIO.out_w1ts = cs_mask;
+                }
+                ci = (uint16_t)((sum_i + (eff_osr >> 1)) / eff_osr);
+                cv = (uint16_t)((sum_v + (eff_osr >> 1)) / eff_osr);
             } else {
-                spi_device_polling_start(adc_i->spi_dev, &ti, portMAX_DELAY);
-                spi_device_polling_start(adc_v->spi_dev, &tv, portMAX_DELAY);
-                spi_device_polling_end(adc_i->spi_dev, portMAX_DELAY);
-                spi_device_polling_end(adc_v->spi_dev, portMAX_DELAY);
-                ci = ads8681w_decode_esp_dio16(ti.rx_data);
-                cv = ads8681w_decode_esp_dio16(tv.rx_data);
+                if (!wait_both_rvs_high(rvs_mask, rvs_timeout_cycles)) {
+                    timeouts++;
+                }
+
+                uint32_t c_cs_low = esp_cpu_get_cycle_count();
+                GPIO.out_w1tc = cs_mask;
+
+                if (use_ll) {
+                    hw_i->dma_int_clr.trans_done = 1;
+                    hw_v->dma_int_clr.trans_done = 1;
+                    spi_ll_user_start(hw_i);
+                    spi_ll_user_start(hw_v);
+                    while (!spi_ll_usr_is_done(hw_i) || !spi_ll_usr_is_done(hw_v)) {}
+                    uint32_t wi = hw_i->data_buf[0];
+                    uint32_t wv = hw_v->data_buf[0];
+                    ci = (uint16_t)(((wi & 0xFFu) << 8) | ((wi >> 8) & 0xFFu));
+                    cv = (uint16_t)(((wv & 0xFFu) << 8) | ((wv >> 8) & 0xFFu));
+                } else {
+                    spi_device_polling_start(adc_i->spi_dev, &ti, portMAX_DELAY);
+                    spi_device_polling_start(adc_v->spi_dev, &tv, portMAX_DELAY);
+                    spi_device_polling_end(adc_i->spi_dev, portMAX_DELAY);
+                    spi_device_polling_end(adc_v->spi_dev, portMAX_DELAY);
+                    ci = ads8681w_decode_esp_dio16(ti.rx_data);
+                    cv = ads8681w_decode_esp_dio16(tv.rx_data);
+                }
+
+                /* Enforce minimum acquisition window (tacq >= 335 ns) from CS falling edge */
+                while ((uint32_t)(esp_cpu_get_cycle_count() - c_cs_low) < acq_min_cycles) {}
+
+                /* Launch NEXT conversion simultaneously on both ADCs */
+                c_conv = esp_cpu_get_cycle_count();
+                GPIO.out_w1ts = cs_mask;
             }
-
-            /* Enforce minimum acquisition window (tacq >= 335 ns) from CS falling edge */
-            while ((uint32_t)(esp_cpu_get_cycle_count() - c_cs_low) < acq_min_cycles) {}
-
-            /* Launch NEXT conversion simultaneously on both ADCs */
-            uint32_t c_conv = esp_cpu_get_cycle_count();
-            GPIO.out_w1ts = cs_mask;
 
             if (i == 0) {
                 next_cyc = c_conv;

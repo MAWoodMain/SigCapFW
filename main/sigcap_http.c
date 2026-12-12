@@ -33,7 +33,7 @@ static void set_cors_headers(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Access-Control-Max-Age", "86400");
     httpd_resp_set_hdr(req, "Access-Control-Expose-Headers",
                        "X-SigCap-Capture-Id, X-SigCap-Header-Bytes, X-SigCap-Sample-Count, "
-                       "X-SigCap-Achieved-Hz, X-SigCap-Payload-CRC32");
+                       "X-SigCap-Achieved-Hz, X-SigCap-Payload-CRC32, X-SigCap-OSR");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
 }
 
@@ -520,12 +520,13 @@ static esp_err_t handle_capture_binary(httpd_req_t *req)
     uint32_t cap_id = 0;
     sigcap_state_get_last_capture(&last, &cap_id);
 
-    char h_id[16], h_hb[16], h_cnt[16], h_hz[16], h_crc[16];
+    char h_id[16], h_hb[16], h_cnt[16], h_hz[16], h_crc[16], h_osr[16];
     snprintf(h_id,  sizeof(h_id),  "%" PRIu32, cap_id);
     snprintf(h_hb,  sizeof(h_hb),  "%u", (unsigned)sizeof(hdr));
     snprintf(h_cnt, sizeof(h_cnt), "%" PRIu32, count);
     snprintf(h_hz,  sizeof(h_hz),  "%" PRIu32, hdr.achieved_rate_hz);
     snprintf(h_crc, sizeof(h_crc), "0x%08" PRIX32, hdr.payload_crc32);
+    snprintf(h_osr, sizeof(h_osr), "%" PRIu32, last.eff_osr ? last.eff_osr : 1u);
 
     set_cors_headers(req);
     httpd_resp_set_type(req, "application/octet-stream");
@@ -534,6 +535,7 @@ static esp_err_t handle_capture_binary(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-SigCap-Sample-Count", h_cnt);
     httpd_resp_set_hdr(req, "X-SigCap-Achieved-Hz", h_hz);
     httpd_resp_set_hdr(req, "X-SigCap-Payload-CRC32", h_crc);
+    httpd_resp_set_hdr(req, "X-SigCap-OSR", h_osr);
 
     /* Stream 68-byte LE header followed by raw LE uint16 (I,V) sample pairs in 4 KiB chunks */
     err = httpd_resp_send_chunk(req, (const char *)&hdr, (ssize_t)sizeof(hdr));
@@ -559,7 +561,8 @@ static esp_err_t handle_capture_stream(httpd_req_t *req)
 {
     uint32_t count   = 512;
     uint32_t rate_hz = 20000;
-    uint32_t sclk_hz = 20000000;
+    uint32_t sclk_hz = 26666667;
+    uint32_t osr     = 0;
     sigcap_capture_mode_t mode = SIGCAP_CAP_MODE_SPI_2SDO_LL;
 
     char q[160] = {0};
@@ -577,6 +580,9 @@ static esp_err_t handle_capture_stream(httpd_req_t *req)
         if (httpd_query_key_value(q, "mode", val, sizeof(val)) == ESP_OK) {
             mode = parse_mode_str(val);
         }
+        if (httpd_query_key_value(q, "osr", val, sizeof(val)) == ESP_OK) {
+            osr = (uint32_t)strtoul(val, NULL, 10);
+        }
     }
 
     if (count == 0 || count > sigcap_capture_max_pairs()) {
@@ -584,6 +590,7 @@ static esp_err_t handle_capture_stream(httpd_req_t *req)
                               sigcap_json_error("invalid_count", "count out of range"));
     }
 
+    sigcap_capture_set_osr(osr);
     sigcap_capture_result_t res;
     uint32_t cap_id = 0;
     esp_err_t err = sigcap_state_capture(mode, count, rate_hz, sclk_hz, &res, &cap_id);
@@ -601,6 +608,7 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
     uint32_t rate_hz = 20000;
     uint32_t chunk   = 1000;
     uint32_t sclk_hz = 26666667;
+    uint32_t osr     = 0; /* 0 = auto maximum safe oversampling */
 
     char q[160] = {0};
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
@@ -613,6 +621,9 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
         }
         if (httpd_query_key_value(q, "sclk_hz", val, sizeof(val)) == ESP_OK) {
             sclk_hz = (uint32_t)strtoul(val, NULL, 10);
+        }
+        if (httpd_query_key_value(q, "osr", val, sizeof(val)) == ESP_OK) {
+            osr = (uint32_t)strtoul(val, NULL, 10);
         }
     }
 
@@ -638,7 +649,8 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
 
     sigcap_stream_ctx_t *sctx = NULL;
     uint32_t eff_hz = rate_hz;
-    esp_err_t err = sigcap_stream_start(ai, av, rate_hz, sclk_hz, &sctx, &eff_hz);
+    uint32_t eff_osr = 1;
+    esp_err_t err = sigcap_stream_start(ai, av, rate_hz, sclk_hz, osr, &sctx, &eff_hz, &eff_osr);
     if (err != ESP_OK) {
         free(tx_buf);
         sigcap_state_unlock();
@@ -660,7 +672,7 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
     hdr.i_range_reg       = ai->cached_range_reg;
     hdr.v_range_reg       = av->cached_range_reg;
     hdr.capture_mode      = (uint8_t)SIGCAP_CAP_MODE_SPI_2SDO_LL;
-    hdr.flags             = cal->valid ? 1u : 0u;
+    hdr.flags             = (uint8_t)((cal->valid ? 1u : 0u) | ((eff_osr > 1u) ? 2u : 0u));
     hdr.cal_version       = cal->version;
     hdr.i_zero_code       = (float)cal->i_zero_code;
     hdr.i_v_per_a         = (float)cal->i_v_per_a;
@@ -674,6 +686,9 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
     set_cors_headers(req);
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "X-Accel-Buffering", "no");
+    char osr_hdr[16];
+    snprintf(osr_hdr, sizeof(osr_hdr), "%" PRIu32, eff_osr);
+    httpd_resp_set_hdr(req, "X-SigCap-OSR", osr_hdr);
 
     err = httpd_resp_send_chunk(req, (const char *)&hdr, (ssize_t)sizeof(hdr));
 
@@ -809,6 +824,7 @@ esp_err_t sigcap_http_start(void)
     cfg.core_id           = 0; /* Keep HTTP/LwIP strictly on Core 0 so Core 1 is dedicated to ADC ISR */
     cfg.stack_size        = 8192;
     cfg.max_uri_handlers  = 24;
+    cfg.max_resp_headers  = 16;
     cfg.send_wait_timeout = 3;
     cfg.recv_wait_timeout = 5;
     cfg.lru_purge_enable  = true;

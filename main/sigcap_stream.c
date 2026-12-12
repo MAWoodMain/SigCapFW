@@ -49,6 +49,8 @@ struct sigcap_stream_ctx {
     uint32_t    period_cycles;
     uint32_t    max_ok_cycles;
     uint32_t    eff_rate_hz;
+    uint32_t    osr;
+    uint32_t    sub_period_cycles;
     int         sclk_hz;
 
     /* Stage 1: Core-1 IRAM ISR -> Core-0 drainer (Internal SRAM) */
@@ -131,35 +133,51 @@ static bool IRAM_ATTR stream_timer_cb(gptimer_handle_t timer,
     ctx->prev_isr_cyc = c_isr;
     ctx->has_prev_isr = true;
 
-    /* Wait for both ADS8681W RVS pins HIGH (bounded) */
-    uint32_t t_rvs = esp_cpu_get_cycle_count();
-    while ((GPIO.in & ctx->rvs_mask) != ctx->rvs_mask) {
-        if ((uint32_t)(esp_cpu_get_cycle_count() - t_rvs) > ctx->rvs_timeout_cycles) {
-            atomic_fetch_add_explicit(&ctx->drop_rvs, 1u, memory_order_relaxed);
-            atomic_fetch_add_explicit(&ctx->drop_total, 1u, memory_order_relaxed);
-            return false;
-        }
-    }
-
-    uint32_t c_cs_low = esp_cpu_get_cycle_count();
-    GPIO.out_w1tc = ctx->cs_mask;
-
     spi_dev_t *hw_i = ctx->hw_i;
     spi_dev_t *hw_v = ctx->hw_v;
-    hw_i->dma_int_clr.trans_done = 1;
-    hw_v->dma_int_clr.trans_done = 1;
-    spi_ll_user_start(hw_i);
-    spi_ll_user_start(hw_v);
-    while (!spi_ll_usr_is_done(hw_i) || !spi_ll_usr_is_done(hw_v)) {}
+    const uint32_t osr = ctx->osr;
+    const uint32_t sub_cyc = ctx->sub_period_cycles;
+    uint32_t sub_next = c_isr;
+    uint32_t sum_i = 0;
+    uint32_t sum_v = 0;
 
-    uint32_t wi = hw_i->data_buf[0];
-    uint32_t wv = hw_v->data_buf[0];
-    uint16_t ci = (uint16_t)(((wi & 0xFFu) << 8) | ((wi >> 8) & 0xFFu));
-    uint16_t cv = (uint16_t)(((wv & 0xFFu) << 8) | ((wv >> 8) & 0xFFu));
+    for (uint32_t k = 0; k < osr; ++k) {
+        if (k > 0 && sub_cyc > 0) {
+            sub_next += sub_cyc;
+            while ((int32_t)(sub_next - esp_cpu_get_cycle_count()) > 0) {}
+        }
 
-    /* Enforce minimum tacq >= 350 ns from CS falling edge, then launch next conversion */
-    while ((uint32_t)(esp_cpu_get_cycle_count() - c_cs_low) < ctx->acq_min_cycles) {}
-    GPIO.out_w1ts = ctx->cs_mask;
+        /* Wait for both ADS8681W RVS pins HIGH (bounded) */
+        uint32_t t_rvs = esp_cpu_get_cycle_count();
+        while ((GPIO.in & ctx->rvs_mask) != ctx->rvs_mask) {
+            if ((uint32_t)(esp_cpu_get_cycle_count() - t_rvs) > ctx->rvs_timeout_cycles) {
+                atomic_fetch_add_explicit(&ctx->drop_rvs, 1u, memory_order_relaxed);
+                atomic_fetch_add_explicit(&ctx->drop_total, 1u, memory_order_relaxed);
+                return false;
+            }
+        }
+
+        uint32_t c_cs_low = esp_cpu_get_cycle_count();
+        GPIO.out_w1tc = ctx->cs_mask;
+
+        hw_i->dma_int_clr.trans_done = 1;
+        hw_v->dma_int_clr.trans_done = 1;
+        spi_ll_user_start(hw_i);
+        spi_ll_user_start(hw_v);
+        while (!spi_ll_usr_is_done(hw_i) || !spi_ll_usr_is_done(hw_v)) {}
+
+        uint32_t wi = hw_i->data_buf[0];
+        uint32_t wv = hw_v->data_buf[0];
+        sum_i += (uint32_t)(((wi & 0xFFu) << 8) | ((wi >> 8) & 0xFFu));
+        sum_v += (uint32_t)(((wv & 0xFFu) << 8) | ((wv >> 8) & 0xFFu));
+
+        /* Enforce minimum tacq >= 350 ns from CS falling edge, then launch next conversion */
+        while ((uint32_t)(esp_cpu_get_cycle_count() - c_cs_low) < ctx->acq_min_cycles) {}
+        GPIO.out_w1ts = ctx->cs_mask;
+    }
+
+    uint16_t ci = (osr == 1u) ? (uint16_t)sum_i : (uint16_t)((sum_i + (osr >> 1)) / osr);
+    uint16_t cv = (osr == 1u) ? (uint16_t)sum_v : (uint16_t)((sum_v + (osr >> 1)) / osr);
 
     /* Push into Stage-1 internal-SRAM SPSC ring */
     uint32_t wr = atomic_load_explicit(&ctx->sram_wr, memory_order_relaxed);
@@ -362,8 +380,10 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
                               ads8681w_t *adc_v,
                               uint32_t rate_hz,
                               uint32_t sclk_hz,
+                              uint32_t osr,
                               sigcap_stream_ctx_t **out_ctx,
-                              uint32_t *out_eff_hz)
+                              uint32_t *out_eff_hz,
+                              uint32_t *out_eff_osr)
 {
     if (!adc_i || !adc_v || !out_ctx) return ESP_ERR_INVALID_ARG;
     if (rate_hz < 500u)    rate_hz = 500u;
@@ -374,6 +394,25 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
     uint32_t period_ticks = (10000000u + rate_hz / 2u) / rate_hz;
     if (period_ticks < 62u) period_ticks = 62u;
     uint32_t eff_hz = (10000000u + period_ticks / 2u) / period_ticks;
+
+    /*
+     * Compute maximum safe OSR leaving >= 7.5 us (or >= 15% of period, capped at 25 us)
+     * of idle CPU headroom on Core 1 for SysTick / INT_WDT, assuming ~2.45 us per LL-2SDO read.
+     */
+    const uint32_t period_100ns = period_ticks;
+    uint32_t margin_100ns = period_100ns / 7u; /* ~14% */
+    if (margin_100ns < 75u)  margin_100ns = 75u;  /* >= 7.5 us */
+    if (margin_100ns > 250u) margin_100ns = 250u; /* <= 25 us */
+    uint32_t max_osr = 1u;
+    if (period_100ns > margin_100ns + 25u) {
+        max_osr = (period_100ns - margin_100ns) / 25u; /* 2.5 us conservative per sub-sample */
+        if (max_osr < 1u)  max_osr = 1u;
+        if (max_osr > 64u) max_osr = 64u;
+    }
+
+    uint32_t eff_osr = (osr == 0u) ? max_osr : osr;
+    if (eff_osr < 1u)       eff_osr = 1u;
+    if (eff_osr > max_osr)  eff_osr = max_osr;
 
     size_t raw_cap = 0;
     sigcap_sample_pair_t *psram_buf = sigcap_capture_get_raw_buf(&raw_cap);
@@ -412,6 +451,16 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
     ctx->period_cycles      = (uint32_t)(((uint64_t)period_ticks * mhz) / 10ull);
     ctx->max_ok_cycles      = ctx->period_cycles + (ctx->period_cycles >> 1) + (mhz * 2u);
     ctx->eff_rate_hz        = eff_hz;
+    ctx->osr                = eff_osr;
+    /* Uniformly distribute sub-samples across (period - margin) for clean sinc anti-aliasing
+     * (for high rates >= 67 kSPS, run back-to-back to maximize Core-1 idle headroom) */
+    if (eff_osr > 1u && period_100ns > 150u) {
+        uint32_t span_100ns = (period_100ns > margin_100ns + 25u) ? (period_100ns - margin_100ns - 25u) : 0u;
+        uint32_t step_100ns = span_100ns / (eff_osr - 1u);
+        ctx->sub_period_cycles = (uint32_t)(((uint64_t)step_100ns * mhz) / 10ull);
+    } else {
+        ctx->sub_period_cycles = 0u;
+    }
     ctx->sclk_hz            = (int)sclk_hz;
     ctx->psram_ring         = psram_buf;
     ctx->psram_cap          = psram_cap;
@@ -462,10 +511,11 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_LOGI(TAG, "Core-1 IRAM-ISR stream started: %u Hz (ticks=%u@10MHz, SRAM=%u + PSRAM=%u pairs)",
-             (unsigned)eff_hz, (unsigned)period_ticks, (unsigned)SRAM_RING_CAP, (unsigned)psram_cap);
+    ESP_LOGI(TAG, "Core-1 IRAM-ISR stream started: %u Hz (osr=%ux, ticks=%u@10MHz, SRAM=%u + PSRAM=%u pairs)",
+             (unsigned)eff_hz, (unsigned)eff_osr, (unsigned)period_ticks, (unsigned)SRAM_RING_CAP, (unsigned)psram_cap);
     *out_ctx = ctx;
     if (out_eff_hz) *out_eff_hz = eff_hz;
+    if (out_eff_osr) *out_eff_osr = eff_osr;
     return ESP_OK;
 }
 
@@ -531,6 +581,7 @@ void sigcap_stream_stop(sigcap_stream_ctx_t *ctx)
     const uint32_t mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
     s_last_stats.valid            = true;
     s_last_stats.eff_rate_hz      = ctx->eff_rate_hz;
+    s_last_stats.eff_osr          = ctx->osr;
     s_last_stats.samples_produced = ctx->samples_produced;
     s_last_stats.drop_late        = atomic_load_explicit(&ctx->drop_late, memory_order_relaxed);
     s_last_stats.drop_rvs         = atomic_load_explicit(&ctx->drop_rvs, memory_order_relaxed);

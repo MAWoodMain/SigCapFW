@@ -37,6 +37,7 @@ typedef struct {
     uint32_t requested_rate_hz;
     uint32_t achieved_rate_hz;
     uint32_t sclk_hz;
+    uint32_t eff_osr;
     uint32_t elapsed_us;
     uint32_t dropped_samples;
     uint32_t rvs_timeouts;
@@ -70,6 +71,12 @@ const sigcap_sample_pair_t *sigcap_capture_get_buffer(uint32_t *out_count);
  *        Caller MUST hold sigcap_state_lock().
  */
 sigcap_sample_pair_t *sigcap_capture_get_raw_buf(size_t *out_cap_pairs);
+
+/**
+ * @brief Set requested hardware oversampling ratio for subsequent LL-2SDO burst captures
+ *        (0 = auto max safe OSR for requested rate_hz, 1 = disabled/raw, 2..64 = explicit).
+ */
+void sigcap_capture_set_osr(uint32_t osr);
 
 /**
  * @brief Acquire a finite synchronous block of (current, voltage) pairs.
