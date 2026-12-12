@@ -187,8 +187,18 @@ const char *ads8681w_range_name(uint8_t range_sel);
 double ads8681w_range_span_volts(uint8_t range_sel, double vref_v);
 
 /* Framed binary capture export format (little-endian on wire) */
-#define SIGCAP_BIN_MAGIC    0x50434753u /* "SGCP" in LE bytes */
-#define SIGCAP_BIN_VERSION  1u
+#define SIGCAP_BIN_MAGIC        0x50434753u /* "SGCP" in LE bytes */
+#define SIGCAP_BIN_VERSION      1u
+#define SIGCAP_STREAM_VERSION   2u          /* Continuous chunked binary stream prologue */
+#define SIGCAP_CHUNK_MAGIC      0x4B484353u /* "SCHK" in LE bytes */
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;        /* SIGCAP_CHUNK_MAGIC ("SCHK") */
+    uint32_t seq;          /* Monotonic chunk sequence (1, 2, 3...) */
+    uint16_t sample_count; /* Number of (I, V) uint16 pairs following */
+    uint16_t dropped;      /* Late timer ticks + ring overruns since previous chunk */
+    uint32_t achieved_hz;  /* Measured achieved sample rate for this chunk */
+} sigcap_stream_chunk_hdr_t;
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;              /* SIGCAP_BIN_MAGIC */

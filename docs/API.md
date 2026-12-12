@@ -89,7 +89,8 @@ Every HTTP response — including wildcard `OPTIONS /*` (`204 No Content`) prefl
 | `GET /api/cal` | — | Current calibration JSON |
 | `POST /api/cal` | `{"action":"zero"\|"scale"\|"reset"\|"set", ...}` | Updated calibration JSON |
 | `POST /api/capture` | `{"count":4096,"rate_hz":100000,"mode":"ll","sclk_hz":20000000}` | Captures into PSRAM on Core 1; returns JSON summary + `capture_id` |
-| `GET /api/capture/stream` | `?count=512&rate_hz=20000&mode=ll&sclk_hz=20000000` | Single-round-trip capture + raw binary stream (ideal for low-latency rolling views) |
+| `GET /api/capture/stream` | `?count=512&rate_hz=20000&mode=ll&sclk_hz=20000000` | Single-round-trip burst capture + raw binary stream |
+| `GET /api/stream/continuous` | `?rate_hz=5000&chunk=200&sclk_hz=20000000` | Gapless Core-1 `gptimer` ring-buffered continuous HTTP chunked binary stream (`68 B` `format_version=2` prologue + repeated `16 B` `SCHK` chunk headers & LE sample pairs) |
 | `GET /api/capture/last` | — | JSON summary of last capture in PSRAM |
 | `GET /api/capture/binary` | — | Raw `application/octet-stream`: 68-byte LE header + `4 * N` bytes LE sample pairs |
 | `GET /api/capture/csv` | — | `text/csv` with metadata comments + scaled samples |

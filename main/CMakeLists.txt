@@ -6,6 +6,7 @@ idf_component_register(
         "sigcap_platform.c"
         "sigcap_cal.c"
         "sigcap_capture.c"
+        "sigcap_stream.c"
         "sigcap_state.c"
         "sigcap_json.c"
         "sigcap_http.c"
@@ -18,6 +19,7 @@ idf_component_register(
         console
         driver
         esp_driver_gpio
+        esp_driver_gptimer
         esp_driver_spi
         esp_driver_tsens
         esp_http_server

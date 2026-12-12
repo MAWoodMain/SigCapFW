@@ -2,6 +2,7 @@
 #include "sigcap_board.h"
 #include "sigcap_cal.h"
 #include "sigcap_capture.h"
+#include "sigcap_stream.h"
 #include "sigcap_json.h"
 #include "sigcap_selftest.h"
 #include "sigcap_state.h"
@@ -111,6 +112,7 @@ static esp_err_t handle_root(httpd_req_t *req)
         "POST /api/cal",
         "POST /api/capture",
         "GET /api/capture/stream?count=512&rate_hz=20000&mode=ll",
+        "GET /api/stream/continuous?rate_hz=5000&chunk=200",
         "GET /api/capture/last",
         "GET /api/capture/binary",
         "GET /api/capture/csv",
@@ -593,6 +595,116 @@ static esp_err_t handle_capture_stream(httpd_req_t *req)
     return handle_capture_binary(req);
 }
 
+/* Gapless Core-1 ring-buffered continuous binary stream (68-byte prologue + repeated 16-byte SCHK chunks) */
+static esp_err_t handle_stream_continuous(httpd_req_t *req)
+{
+    uint32_t rate_hz = 5000;
+    uint32_t chunk   = 200;
+    uint32_t sclk_hz = 20000000;
+
+    char q[160] = {0};
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        char val[32];
+        if (httpd_query_key_value(q, "rate_hz", val, sizeof(val)) == ESP_OK) {
+            rate_hz = (uint32_t)strtoul(val, NULL, 10);
+        }
+        if (httpd_query_key_value(q, "chunk", val, sizeof(val)) == ESP_OK) {
+            chunk = (uint32_t)strtoul(val, NULL, 10);
+        }
+        if (httpd_query_key_value(q, "sclk_hz", val, sizeof(val)) == ESP_OK) {
+            sclk_hz = (uint32_t)strtoul(val, NULL, 10);
+        }
+    }
+
+    if (rate_hz < 500u)   rate_hz = 500u;
+    if (rate_hz > 25000u) rate_hz = 25000u;
+    if (chunk < 64u)      chunk   = 64u;
+    if (chunk > 1024u)    chunk   = 1024u;
+
+    if (!sigcap_state_lock(5000)) {
+        return send_json_resp(req, "409 Conflict", sigcap_json_error("busy", "ADC busy"));
+    }
+
+    size_t tx_bytes = sizeof(sigcap_stream_chunk_hdr_t) + (size_t)chunk * sizeof(sigcap_sample_pair_t);
+    uint8_t *tx_buf = malloc(tx_bytes);
+    if (!tx_buf) {
+        sigcap_state_unlock();
+        return send_json_resp(req, "500 Internal Server Error", sigcap_json_error("oom", "No chunk tx buffer"));
+    }
+
+    ads8681w_t *ai = sigcap_state_adc_i();
+    ads8681w_t *av = sigcap_state_adc_v();
+    const sigcap_cal_t *cal = sigcap_state_cal();
+
+    sigcap_stream_ctx_t *sctx = NULL;
+    uint32_t eff_hz = rate_hz;
+    esp_err_t err = sigcap_stream_start(ai, av, rate_hz, sclk_hz, &sctx, &eff_hz);
+    if (err != ESP_OK) {
+        free(tx_buf);
+        sigcap_state_unlock();
+        return send_json_resp(req, "500 Internal Server Error",
+                              sigcap_json_error("stream_start_failed", esp_err_to_name(err)));
+    }
+
+    /* Build 68-byte stream prologue header carrying range + NVS calibration constants */
+    sigcap_bin_header_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic             = SIGCAP_BIN_MAGIC;
+    hdr.header_bytes      = (uint16_t)sizeof(hdr);
+    hdr.format_version    = SIGCAP_STREAM_VERSION;
+    hdr.sample_count      = 0u;
+    hdr.requested_rate_hz = rate_hz;
+    hdr.achieved_rate_hz  = eff_hz;
+    hdr.dropped_samples   = 0u;
+    hdr.iv_skew_ns        = 0;
+    hdr.i_range_reg       = ai->cached_range_reg;
+    hdr.v_range_reg       = av->cached_range_reg;
+    hdr.capture_mode      = (uint8_t)SIGCAP_CAP_MODE_SPI_2SDO_LL;
+    hdr.flags             = cal->valid ? 1u : 0u;
+    hdr.cal_version       = cal->version;
+    hdr.i_zero_code       = (float)cal->i_zero_code;
+    hdr.i_v_per_a         = (float)cal->i_v_per_a;
+    hdr.i_polarity        = (float)cal->i_polarity;
+    hdr.v_zero_code       = (float)cal->v_zero_code;
+    hdr.v_v_per_v         = (float)cal->v_v_per_v;
+    hdr.v_polarity        = (float)cal->v_polarity;
+    hdr.payload_crc32     = 0u;
+    hdr.header_crc32      = sigcap_crc32(0u, &hdr, sizeof(hdr) - sizeof(hdr.header_crc32));
+
+    set_cors_headers(req);
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "X-Accel-Buffering", "no");
+
+    err = httpd_resp_send_chunk(req, (const char *)&hdr, (ssize_t)sizeof(hdr));
+
+    uint32_t seq = 0;
+    while (err == ESP_OK) {
+        uint16_t dropped = 0;
+        uint32_t ach_hz = eff_hz;
+        sigcap_sample_pair_t *pairs_dst = (sigcap_sample_pair_t *)(tx_buf + sizeof(sigcap_stream_chunk_hdr_t));
+        uint32_t got = sigcap_stream_read(sctx, pairs_dst, chunk, 2000, &dropped, &ach_hz);
+        if (got == 0) {
+            err = ESP_ERR_TIMEOUT;
+            break;
+        }
+        sigcap_stream_chunk_hdr_t chdr = {
+            .magic        = SIGCAP_CHUNK_MAGIC,
+            .seq          = ++seq,
+            .sample_count = (uint16_t)got,
+            .dropped      = dropped,
+            .achieved_hz  = ach_hz,
+        };
+        memcpy(tx_buf, &chdr, sizeof(chdr));
+        size_t frame_len = sizeof(chdr) + (size_t)got * sizeof(sigcap_sample_pair_t);
+        err = httpd_resp_send_chunk(req, (const char *)tx_buf, (ssize_t)frame_len);
+    }
+
+    sigcap_stream_stop(sctx);
+    free(tx_buf);
+    sigcap_state_unlock();
+    return err;
+}
+
 static esp_err_t handle_capture_csv(httpd_req_t *req)
 {
     if (!sigcap_state_lock(10000)) {
@@ -696,6 +808,8 @@ esp_err_t sigcap_http_start(void)
     cfg.server_port       = 80;
     cfg.stack_size        = 8192;
     cfg.max_uri_handlers  = 24;
+    cfg.send_wait_timeout = 3;
+    cfg.recv_wait_timeout = 5;
     cfg.lru_purge_enable  = true;
     cfg.uri_match_fn      = httpd_uri_match_wildcard;
 
@@ -720,7 +834,8 @@ esp_err_t sigcap_http_start(void)
         {.uri = "/api/cal",            .method = HTTP_GET,     .handler = handle_cal_get},
         {.uri = "/api/cal",            .method = HTTP_POST,    .handler = handle_cal_post},
         {.uri = "/api/capture",        .method = HTTP_POST,    .handler = handle_capture_post},
-        {.uri = "/api/capture/stream", .method = HTTP_GET,     .handler = handle_capture_stream},
+        {.uri = "/api/capture/stream",    .method = HTTP_GET,     .handler = handle_capture_stream},
+        {.uri = "/api/stream/continuous", .method = HTTP_GET,     .handler = handle_stream_continuous},
         {.uri = "/api/capture/last",   .method = HTTP_GET,     .handler = handle_capture_last},
         {.uri = "/api/capture/binary", .method = HTTP_GET,     .handler = handle_capture_binary},
         {.uri = "/api/capture/csv",    .method = HTTP_GET,     .handler = handle_capture_csv},
