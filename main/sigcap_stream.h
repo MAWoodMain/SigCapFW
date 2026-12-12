@@ -21,8 +21,8 @@ typedef struct sigcap_stream_ctx sigcap_stream_ctx_t;
  *
  * @param adc_i       Current ADC (U7)
  * @param adc_v       Voltage ADC (U8)
- * @param rate_hz     Requested sample rate per channel (500..25000 Hz)
- * @param sclk_hz     SPI clock in Hz (10..26.7 MHz; default 20 MHz)
+ * @param rate_hz     Requested sample rate per channel (500..200000 Hz)
+ * @param sclk_hz     SPI clock in Hz (10..26.7 MHz; default 26.7 MHz)
  * @param out_ctx     Receives allocated stream handle on ESP_OK
  * @param out_eff_hz  Optional: receives exact timer-quantized sample rate (Hz)
  */
@@ -47,9 +47,31 @@ uint32_t sigcap_stream_read(sigcap_stream_ctx_t *ctx,
                             uint32_t *out_achieved_hz);
 
 /**
+ * @brief Diagnostic statistics from the most recent (or active) continuous stream.
+ */
+typedef struct {
+    bool     valid;
+    uint32_t eff_rate_hz;
+    uint32_t samples_produced;
+    uint32_t drop_late;
+    uint32_t drop_rvs;
+    uint32_t drop_sram;
+    uint32_t drop_psram;
+    uint32_t max_isr_ns;
+    uint32_t max_dt_ns;
+    uint32_t sram_peak;
+    uint32_t psram_peak;
+} sigcap_stream_stats_t;
+
+/**
  * @brief Stop Core-1 sampler cleanly, exit SPI back to bit-bang Mode 0, and free resources.
  */
 void sigcap_stream_stop(sigcap_stream_ctx_t *ctx);
+
+/**
+ * @brief Retrieve diagnostic statistics from the last completed continuous stream.
+ */
+void sigcap_stream_get_last_stats(sigcap_stream_stats_t *out);
 
 #ifdef __cplusplus
 }

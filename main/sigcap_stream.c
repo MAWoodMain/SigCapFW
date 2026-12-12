@@ -1,5 +1,6 @@
 #include "sigcap_stream.h"
 #include "sigcap_board.h"
+#include "sigcap_capture.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -20,28 +21,71 @@
 
 static const char *TAG = "sigcap_stream";
 
-/* 8192 pairs = 32 KiB in internal RAM (1.6 s jitter buffer @ 5 kSPS, 0.4 s @ 20 kSPS) */
-#define STREAM_RING_CAP   8192u
-#define STREAM_RING_MASK  (STREAM_RING_CAP - 1u)
+/*
+ * Dual-core lock-free SPSC ring architecture for 0-drop gapless streaming up to 100+ kSPS:
+ *   Core 1 (100% IRAM + Internal SRAM only — ZERO Flash/PSRAM traffic during stream):
+ *     - Hardware 10 MHz gptimer ISR reads both ADS8681W ADCs via LL-2SDO (~2.4 us)
+ *       and writes sample pairs directly into Stage-1 16384-pair (64 KiB) Internal-SRAM ring.
+ *     - Core-1 setup task sleeps blocked on semaphore until stop_req (zero CPU / cache traffic).
+ *   Core 0 (all Flash / PSRAM / Wi-Fi / LwIP / HTTP):
+ *     - High-priority Core-0 drainer moves Stage-1 Internal-SRAM -> Stage-2 1 MiB PSRAM ring.
+ *     - HTTP handler reads contiguous chunks from Stage-2 PSRAM ring and streams over TCP.
+ */
+#define SRAM_RING_CAP    16384u
+#define SRAM_RING_MASK   (SRAM_RING_CAP - 1u)
+
+static sigcap_stream_stats_t s_last_stats = {0};
 
 struct sigcap_stream_ctx {
     ads8681w_t *adc_i;
     ads8681w_t *adc_v;
-    uint32_t    period_us;
+    spi_dev_t  *hw_i;
+    spi_dev_t  *hw_v;
+    uint32_t    cs_mask;
+    uint32_t    rvs_mask;
+    uint32_t    rvs_timeout_cycles;
+    uint32_t    acq_min_cycles;
+    uint32_t    period_ticks_10mhz;
+    uint32_t    period_cycles;
+    uint32_t    max_ok_cycles;
     uint32_t    eff_rate_hz;
     int         sclk_hz;
 
-    sigcap_sample_pair_t *ring;
-    atomic_uint_least32_t wr_idx;
-    atomic_uint_least32_t rd_idx;
+    /* Stage 1: Core-1 IRAM ISR -> Core-0 drainer (Internal SRAM) */
+    sigcap_sample_pair_t *sram_ring;
+    atomic_uint_least32_t sram_wr;
+    atomic_uint_least32_t sram_rd;
+
+    /* Stage 2: Core-0 drainer -> Core-0 HTTP sender (PSRAM, power-of-2 cap) */
+    sigcap_sample_pair_t *psram_ring;
+    uint32_t              psram_cap;
+    uint32_t              psram_mask;
+    atomic_uint_least32_t psram_wr;
+    atomic_uint_least32_t psram_rd;
+
+    /* ISR timing / granular drop tracking */
+    uint32_t              prev_isr_cyc;
+    bool                  has_prev_isr;
+    uint32_t              max_isr_cyc;
+    uint32_t              max_dt_cyc;
+    uint32_t              samples_produced;
+    uint32_t              sram_peak;
+    uint32_t              psram_peak;
+    atomic_uint_least32_t drop_late;
+    atomic_uint_least32_t drop_rvs;
+    atomic_uint_least32_t drop_sram;
+    atomic_uint_least32_t drop_psram;
     atomic_uint_least32_t drop_total;
     atomic_bool           stop_req;
     atomic_bool           failed;
 
     TaskHandle_t      c1_task;
+    TaskHandle_t      c0_drain_task;
     gptimer_handle_t  timer;
     SemaphoreHandle_t ready_sem;
-    SemaphoreHandle_t done_sem;
+    SemaphoreHandle_t stop_sem;
+    SemaphoreHandle_t c1_done_sem;
+    SemaphoreHandle_t c0_done_sem;
     esp_err_t         init_err;
 
     uint32_t last_drop_reported;
@@ -53,6 +97,11 @@ static inline spi_dev_t *host_to_hw(spi_host_device_t host)
     return (host == SPI2_HOST) ? &GPSPI2 : &GPSPI3;
 }
 
+/*
+ * Direct Core-1 IRAM gptimer ISR: performs the ~2.4 us LL-2SDO dual-ADC read with ZERO
+ * FreeRTOS calls and ZERO PSRAM/Flash accesses, writing into internal SRAM and flagging
+ * any missed tick, RVS timeout, or ring overrun into drop_total + diagnostic counters.
+ */
 static bool IRAM_ATTR stream_timer_cb(gptimer_handle_t timer,
                                       const gptimer_alarm_event_data_t *edata,
                                       void *user_ctx)
@@ -60,23 +109,86 @@ static bool IRAM_ATTR stream_timer_cb(gptimer_handle_t timer,
     (void)timer;
     (void)edata;
     sigcap_stream_ctx_t *ctx = (sigcap_stream_ctx_t *)user_ctx;
-    BaseType_t hpw = pdFALSE;
-    if (ctx->c1_task) {
-        vTaskNotifyGiveFromISR(ctx->c1_task, &hpw);
+    if (atomic_load_explicit(&ctx->stop_req, memory_order_relaxed)) {
+        return false;
     }
-    return hpw == pdTRUE;
-}
 
-static inline void wait_both_rvs_high(uint32_t rvs_mask, uint32_t timeout_cycles)
-{
-    uint32_t start = esp_cpu_get_cycle_count();
-    while ((GPIO.in & rvs_mask) != rvs_mask) {
-        if ((uint32_t)(esp_cpu_get_cycle_count() - start) > timeout_cycles) {
-            break;
+    uint32_t c_isr = esp_cpu_get_cycle_count();
+    if (ctx->has_prev_isr) {
+        uint32_t dt_cyc = c_isr - ctx->prev_isr_cyc;
+        if (dt_cyc > ctx->max_dt_cyc) {
+            ctx->max_dt_cyc = dt_cyc;
+        }
+        if (dt_cyc > ctx->max_ok_cycles) {
+            uint32_t missed = (dt_cyc + (ctx->period_cycles >> 1)) / ctx->period_cycles;
+            if (missed > 1u) {
+                uint32_t m = missed - 1u;
+                atomic_fetch_add_explicit(&ctx->drop_late, m, memory_order_relaxed);
+                atomic_fetch_add_explicit(&ctx->drop_total, m, memory_order_relaxed);
+            }
         }
     }
+    ctx->prev_isr_cyc = c_isr;
+    ctx->has_prev_isr = true;
+
+    /* Wait for both ADS8681W RVS pins HIGH (bounded) */
+    uint32_t t_rvs = esp_cpu_get_cycle_count();
+    while ((GPIO.in & ctx->rvs_mask) != ctx->rvs_mask) {
+        if ((uint32_t)(esp_cpu_get_cycle_count() - t_rvs) > ctx->rvs_timeout_cycles) {
+            atomic_fetch_add_explicit(&ctx->drop_rvs, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(&ctx->drop_total, 1u, memory_order_relaxed);
+            return false;
+        }
+    }
+
+    uint32_t c_cs_low = esp_cpu_get_cycle_count();
+    GPIO.out_w1tc = ctx->cs_mask;
+
+    spi_dev_t *hw_i = ctx->hw_i;
+    spi_dev_t *hw_v = ctx->hw_v;
+    hw_i->dma_int_clr.trans_done = 1;
+    hw_v->dma_int_clr.trans_done = 1;
+    spi_ll_user_start(hw_i);
+    spi_ll_user_start(hw_v);
+    while (!spi_ll_usr_is_done(hw_i) || !spi_ll_usr_is_done(hw_v)) {}
+
+    uint32_t wi = hw_i->data_buf[0];
+    uint32_t wv = hw_v->data_buf[0];
+    uint16_t ci = (uint16_t)(((wi & 0xFFu) << 8) | ((wi >> 8) & 0xFFu));
+    uint16_t cv = (uint16_t)(((wv & 0xFFu) << 8) | ((wv >> 8) & 0xFFu));
+
+    /* Enforce minimum tacq >= 350 ns from CS falling edge, then launch next conversion */
+    while ((uint32_t)(esp_cpu_get_cycle_count() - c_cs_low) < ctx->acq_min_cycles) {}
+    GPIO.out_w1ts = ctx->cs_mask;
+
+    /* Push into Stage-1 internal-SRAM SPSC ring */
+    uint32_t wr = atomic_load_explicit(&ctx->sram_wr, memory_order_relaxed);
+    uint32_t rd = atomic_load_explicit(&ctx->sram_rd, memory_order_acquire);
+    uint32_t used = wr - rd;
+    if (used < SRAM_RING_CAP) {
+        ctx->sram_ring[wr & SRAM_RING_MASK].current_code = ci;
+        ctx->sram_ring[wr & SRAM_RING_MASK].voltage_code = cv;
+        atomic_store_explicit(&ctx->sram_wr, wr + 1u, memory_order_release);
+        ctx->samples_produced++;
+        if (used + 1u > ctx->sram_peak) {
+            ctx->sram_peak = used + 1u;
+        }
+    } else {
+        atomic_fetch_add_explicit(&ctx->drop_sram, 1u, memory_order_relaxed);
+        atomic_fetch_add_explicit(&ctx->drop_total, 1u, memory_order_relaxed);
+    }
+
+    uint32_t isr_cyc = esp_cpu_get_cycle_count() - c_isr;
+    if (isr_cyc > ctx->max_isr_cyc) {
+        ctx->max_isr_cyc = isr_cyc;
+    }
+    return false;
 }
 
+/*
+ * Core-1 owner task: configures SPI + gptimer on Core 1, then sleeps completely idle
+ * until stop_sem is signaled so Core 1 has ZERO Flash/PSRAM bus contention while streaming.
+ */
 static void stream_core1_task(void *arg)
 {
     sigcap_stream_ctx_t *ctx = (sigcap_stream_ctx_t *)arg;
@@ -91,19 +203,13 @@ static void stream_core1_task(void *arg)
         ctx->init_err = err;
         atomic_store(&ctx->failed, true);
         xSemaphoreGive(ctx->ready_sem);
-        xSemaphoreGive(ctx->done_sem);
+        xSemaphoreGive(ctx->c1_done_sem);
         vTaskDelete(NULL);
         return;
     }
 
     spi_device_acquire_bus(ai->spi_dev, portMAX_DELAY);
     spi_device_acquire_bus(av->spi_dev, portMAX_DELAY);
-
-    const uint32_t cs_mask  = (1u << ai->cfg.gpio_cs) | (1u << av->cfg.gpio_cs);
-    const uint32_t rvs_mask = (1u << ai->cfg.gpio_rvs) | (1u << av->cfg.gpio_rvs);
-    const uint32_t mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
-    const uint32_t rvs_timeout_cycles = mhz * 20u; /* 20 us */
-    const uint32_t acq_min_cycles     = (uint32_t)((360ull * mhz + 999ull) / 1000ull);
 
     /* Prime both SPI peripherals in DIO 16-bit RX mode */
     spi_transaction_t ti, tv;
@@ -115,27 +221,31 @@ static void stream_core1_task(void *arg)
     tv          = ti;
 
     for (int p = 0; p < 2; ++p) {
-        wait_both_rvs_high(rvs_mask, rvs_timeout_cycles);
-        GPIO.out_w1tc = cs_mask;
+        uint32_t t0 = esp_cpu_get_cycle_count();
+        while ((GPIO.in & ctx->rvs_mask) != ctx->rvs_mask) {
+            if ((uint32_t)(esp_cpu_get_cycle_count() - t0) > ctx->rvs_timeout_cycles) break;
+        }
+        GPIO.out_w1tc = ctx->cs_mask;
         spi_device_polling_start(ai->spi_dev, &ti, portMAX_DELAY);
         spi_device_polling_start(av->spi_dev, &tv, portMAX_DELAY);
         spi_device_polling_end(ai->spi_dev, portMAX_DELAY);
         spi_device_polling_end(av->spi_dev, portMAX_DELAY);
         uint32_t t_acq = esp_cpu_get_cycle_count();
-        while ((uint32_t)(esp_cpu_get_cycle_count() - t_acq) < acq_min_cycles) {}
-        GPIO.out_w1ts = cs_mask;
+        while ((uint32_t)(esp_cpu_get_cycle_count() - t_acq) < ctx->acq_min_cycles) {}
+        GPIO.out_w1ts = ctx->cs_mask;
     }
 
-    /* Configure 1 MHz hardware gptimer on Core 1 for exact gapless pacing */
+    /* Configure 10 MHz (100 ns) hardware gptimer pinned to Core 1 (IRAM cache-safe ISR) */
     gptimer_config_t tcfg = {
         .clk_src       = GPTIMER_CLK_SRC_DEFAULT,
         .direction     = GPTIMER_COUNT_UP,
-        .resolution_hz = 1000000u,
+        .resolution_hz = 10000000u,
+        .intr_priority = 3,
     };
     err = gptimer_new_timer(&tcfg, &ctx->timer);
     if (err == ESP_OK) {
         gptimer_alarm_config_t acfg = {
-            .alarm_count = ctx->period_us,
+            .alarm_count = ctx->period_ticks_10mhz,
             .reload_count = 0,
             .flags.auto_reload_on_alarm = true,
         };
@@ -161,7 +271,7 @@ static void stream_core1_task(void *arg)
         ctx->init_err = err;
         atomic_store(&ctx->failed, true);
         xSemaphoreGive(ctx->ready_sem);
-        xSemaphoreGive(ctx->done_sem);
+        xSemaphoreGive(ctx->c1_done_sem);
         vTaskDelete(NULL);
         return;
     }
@@ -169,46 +279,8 @@ static void stream_core1_task(void *arg)
     ctx->init_err = ESP_OK;
     xSemaphoreGive(ctx->ready_sem);
 
-    spi_dev_t *hw_i = host_to_hw(ai->cfg.spi_host);
-    spi_dev_t *hw_v = host_to_hw(av->cfg.spi_host);
-
-    while (!atomic_load_explicit(&ctx->stop_req, memory_order_relaxed)) {
-        uint32_t ticks = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
-        if (ticks == 0) {
-            continue;
-        }
-        if (ticks > 1u) {
-            atomic_fetch_add_explicit(&ctx->drop_total, ticks - 1u, memory_order_relaxed);
-        }
-
-        wait_both_rvs_high(rvs_mask, rvs_timeout_cycles);
-        uint32_t c_cs_low = esp_cpu_get_cycle_count();
-        GPIO.out_w1tc = cs_mask;
-
-        hw_i->dma_int_clr.trans_done = 1;
-        hw_v->dma_int_clr.trans_done = 1;
-        spi_ll_user_start(hw_i);
-        spi_ll_user_start(hw_v);
-        while (!spi_ll_usr_is_done(hw_i) || !spi_ll_usr_is_done(hw_v)) {}
-
-        uint32_t wi = hw_i->data_buf[0];
-        uint32_t wv = hw_v->data_buf[0];
-        uint16_t ci = (uint16_t)(((wi & 0xFFu) << 8) | ((wi >> 8) & 0xFFu));
-        uint16_t cv = (uint16_t)(((wv & 0xFFu) << 8) | ((wv >> 8) & 0xFFu));
-
-        while ((uint32_t)(esp_cpu_get_cycle_count() - c_cs_low) < acq_min_cycles) {}
-        GPIO.out_w1ts = cs_mask;
-
-        uint32_t wr = atomic_load_explicit(&ctx->wr_idx, memory_order_relaxed);
-        uint32_t rd = atomic_load_explicit(&ctx->rd_idx, memory_order_acquire);
-        if ((wr - rd) < STREAM_RING_CAP) {
-            ctx->ring[wr & STREAM_RING_MASK].current_code = ci;
-            ctx->ring[wr & STREAM_RING_MASK].voltage_code = cv;
-            atomic_store_explicit(&ctx->wr_idx, wr + 1u, memory_order_release);
-        } else {
-            atomic_fetch_add_explicit(&ctx->drop_total, 1u, memory_order_relaxed);
-        }
-    }
+    /* Sleep completely idle on Core 1 until stream stop is requested */
+    xSemaphoreTake(ctx->stop_sem, portMAX_DELAY);
 
     gptimer_stop(ctx->timer);
     gptimer_disable(ctx->timer);
@@ -220,8 +292,70 @@ static void stream_core1_task(void *arg)
     ads8681w_exit_spi(av);
     ads8681w_exit_spi(ai);
 
-    xSemaphoreGive(ctx->done_sem);
+    xSemaphoreGive(ctx->c1_done_sem);
     vTaskDelete(NULL);
+}
+
+/*
+ * Core-0 Stage-2 drainer task: drains 64 KiB Internal-SRAM ring into 1 MiB PSRAM ring every 5 ms.
+ * Running this on Core 0 keeps 100% of PSRAM/Flash cache traffic off Core 1!
+ */
+static void stream_core0_drain_task(void *arg)
+{
+    sigcap_stream_ctx_t *ctx = (sigcap_stream_ctx_t *)arg;
+
+    while (!atomic_load_explicit(&ctx->stop_req, memory_order_relaxed)) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+
+        uint32_t s_rd = atomic_load_explicit(&ctx->sram_rd, memory_order_relaxed);
+        uint32_t s_wr = atomic_load_explicit(&ctx->sram_wr, memory_order_acquire);
+        uint32_t avail = s_wr - s_rd;
+        if (avail == 0) continue;
+
+        uint32_t p_wr = atomic_load_explicit(&ctx->psram_wr, memory_order_relaxed);
+        uint32_t p_rd = atomic_load_explicit(&ctx->psram_rd, memory_order_acquire);
+        uint32_t p_used = p_wr - p_rd;
+        uint32_t p_free = ctx->psram_cap - p_used;
+
+        uint32_t to_copy = (avail <= p_free) ? avail : p_free;
+        if (avail > p_free) {
+            uint32_t d = avail - p_free;
+            atomic_fetch_add_explicit(&ctx->drop_psram, d, memory_order_relaxed);
+            atomic_fetch_add_explicit(&ctx->drop_total, d, memory_order_relaxed);
+        }
+
+        uint32_t copied = 0;
+        while (copied < to_copy) {
+            uint32_t s_off = (s_rd + copied) & SRAM_RING_MASK;
+            uint32_t p_off = (p_wr + copied) & ctx->psram_mask;
+            uint32_t n = to_copy - copied;
+            if (n > SRAM_RING_CAP - s_off)   n = SRAM_RING_CAP - s_off;
+            if (n > ctx->psram_cap - p_off)  n = ctx->psram_cap - p_off;
+            memcpy(&ctx->psram_ring[p_off], &ctx->sram_ring[s_off], n * sizeof(sigcap_sample_pair_t));
+            copied += n;
+        }
+
+        if (p_used + to_copy > ctx->psram_peak) {
+            ctx->psram_peak = p_used + to_copy;
+        }
+
+        atomic_store_explicit(&ctx->psram_wr, p_wr + to_copy, memory_order_release);
+        atomic_store_explicit(&ctx->sram_rd, s_rd + avail, memory_order_release);
+    }
+
+    xSemaphoreGive(ctx->c0_done_sem);
+    vTaskDelete(NULL);
+}
+
+static void free_stream_ctx(sigcap_stream_ctx_t *ctx)
+{
+    if (!ctx) return;
+    if (ctx->sram_ring)   free(ctx->sram_ring);
+    if (ctx->ready_sem)   vSemaphoreDelete(ctx->ready_sem);
+    if (ctx->stop_sem)    vSemaphoreDelete(ctx->stop_sem);
+    if (ctx->c1_done_sem) vSemaphoreDelete(ctx->c1_done_sem);
+    if (ctx->c0_done_sem) vSemaphoreDelete(ctx->c0_done_sem);
+    free(ctx);
 }
 
 esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
@@ -232,69 +366,104 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
                               uint32_t *out_eff_hz)
 {
     if (!adc_i || !adc_v || !out_ctx) return ESP_ERR_INVALID_ARG;
-    if (rate_hz < 500u)   rate_hz = 500u;
-    if (rate_hz > 25000u) rate_hz = 25000u;
-    if (sclk_hz < 1000000u || sclk_hz > 26666667u) sclk_hz = 20000000u;
+    if (rate_hz < 500u)    rate_hz = 500u;
+    if (rate_hz > 160000u) rate_hz = 160000u;
+    if (sclk_hz < 1000000u || sclk_hz > 26666667u) sclk_hz = 26666667u;
 
-    uint32_t period_us = (1000000u + rate_hz / 2u) / rate_hz;
-    if (period_us < 40u) period_us = 40u;
-    uint32_t eff_hz = (1000000u + period_us / 2u) / period_us;
+    /* 10 MHz timer -> 100 ns tick resolution (minimum 62 ticks = 6.2 us = 161.3 kSPS) */
+    uint32_t period_ticks = (10000000u + rate_hz / 2u) / rate_hz;
+    if (period_ticks < 62u) period_ticks = 62u;
+    uint32_t eff_hz = (10000000u + period_ticks / 2u) / period_ticks;
 
-    sigcap_stream_ctx_t *ctx = calloc(1, sizeof(*ctx));
+    size_t raw_cap = 0;
+    sigcap_sample_pair_t *psram_buf = sigcap_capture_get_raw_buf(&raw_cap);
+    if (!psram_buf || raw_cap < 4096u) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint32_t psram_cap = 4096u;
+    while ((psram_cap << 1) <= raw_cap) {
+        psram_cap <<= 1;
+    }
+
+    sigcap_stream_ctx_t *ctx = heap_caps_calloc(1, sizeof(*ctx), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!ctx) return ESP_ERR_NO_MEM;
 
-    ctx->ring = heap_caps_malloc(STREAM_RING_CAP * sizeof(sigcap_sample_pair_t),
-                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!ctx->ring) {
-        ctx->ring = heap_caps_malloc(STREAM_RING_CAP * sizeof(sigcap_sample_pair_t),
-                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
-    ctx->ready_sem = xSemaphoreCreateBinary();
-    ctx->done_sem  = xSemaphoreCreateBinary();
-    if (!ctx->ring || !ctx->ready_sem || !ctx->done_sem) {
-        if (ctx->ring) free(ctx->ring);
-        if (ctx->ready_sem) vSemaphoreDelete(ctx->ready_sem);
-        if (ctx->done_sem) vSemaphoreDelete(ctx->done_sem);
-        free(ctx);
+    ctx->sram_ring   = heap_caps_malloc(SRAM_RING_CAP * sizeof(sigcap_sample_pair_t),
+                                        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    ctx->ready_sem   = xSemaphoreCreateBinary();
+    ctx->stop_sem    = xSemaphoreCreateBinary();
+    ctx->c1_done_sem = xSemaphoreCreateBinary();
+    ctx->c0_done_sem = xSemaphoreCreateBinary();
+    if (!ctx->sram_ring || !ctx->ready_sem || !ctx->stop_sem || !ctx->c1_done_sem || !ctx->c0_done_sem) {
+        free_stream_ctx(ctx);
         return ESP_ERR_NO_MEM;
     }
 
-    ctx->adc_i       = adc_i;
-    ctx->adc_v       = adc_v;
-    ctx->period_us   = period_us;
-    ctx->eff_rate_hz = eff_hz;
-    ctx->sclk_hz     = (int)sclk_hz;
-    ctx->last_read_us = esp_timer_get_time();
+    const uint32_t mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+    ctx->adc_i              = adc_i;
+    ctx->adc_v              = adc_v;
+    ctx->hw_i               = host_to_hw(adc_i->cfg.spi_host);
+    ctx->hw_v               = host_to_hw(adc_v->cfg.spi_host);
+    ctx->cs_mask            = (1u << adc_i->cfg.gpio_cs) | (1u << adc_v->cfg.gpio_cs);
+    ctx->rvs_mask           = (1u << adc_i->cfg.gpio_rvs) | (1u << adc_v->cfg.gpio_rvs);
+    ctx->rvs_timeout_cycles = mhz * 10u; /* 10 us */
+    ctx->acq_min_cycles     = (uint32_t)((350ull * mhz + 999ull) / 1000ull);
+    ctx->period_ticks_10mhz = period_ticks;
+    ctx->period_cycles      = (uint32_t)(((uint64_t)period_ticks * mhz) / 10ull);
+    ctx->max_ok_cycles      = ctx->period_cycles + (ctx->period_cycles >> 1) + (mhz * 2u);
+    ctx->eff_rate_hz        = eff_hz;
+    ctx->sclk_hz            = (int)sclk_hz;
+    ctx->psram_ring         = psram_buf;
+    ctx->psram_cap          = psram_cap;
+    ctx->psram_mask         = psram_cap - 1u;
+    ctx->last_read_us       = esp_timer_get_time();
 
-    atomic_init(&ctx->wr_idx, 0u);
-    atomic_init(&ctx->rd_idx, 0u);
+    atomic_init(&ctx->sram_wr, 0u);
+    atomic_init(&ctx->sram_rd, 0u);
+    atomic_init(&ctx->psram_wr, 0u);
+    atomic_init(&ctx->psram_rd, 0u);
+    atomic_init(&ctx->drop_late, 0u);
+    atomic_init(&ctx->drop_rvs, 0u);
+    atomic_init(&ctx->drop_sram, 0u);
+    atomic_init(&ctx->drop_psram, 0u);
     atomic_init(&ctx->drop_total, 0u);
     atomic_init(&ctx->stop_req, false);
     atomic_init(&ctx->failed, false);
 
-    BaseType_t ok = xTaskCreatePinnedToCore(stream_core1_task, "stream_c1", 4096, ctx,
-                                            configMAX_PRIORITIES - 3, &ctx->c1_task, 1);
-    if (ok != pdPASS) {
-        free(ctx->ring);
-        vSemaphoreDelete(ctx->ready_sem);
-        vSemaphoreDelete(ctx->done_sem);
-        free(ctx);
+    BaseType_t ok1 = xTaskCreatePinnedToCore(stream_core1_task, "stream_c1", 4096, ctx,
+                                             configMAX_PRIORITIES - 3, &ctx->c1_task, 1);
+    if (ok1 != pdPASS) {
+        free_stream_ctx(ctx);
         return ESP_ERR_NO_MEM;
     }
 
-    xSemaphoreTake(ctx->ready_sem, portMAX_DELAY);
+    if (xSemaphoreTake(ctx->ready_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        atomic_store_explicit(&ctx->stop_req, true, memory_order_release);
+        xSemaphoreGive(ctx->stop_sem);
+        xSemaphoreTake(ctx->c1_done_sem, pdMS_TO_TICKS(2000));
+        free_stream_ctx(ctx);
+        return ESP_ERR_TIMEOUT;
+    }
+
     if (ctx->init_err != ESP_OK) {
         esp_err_t err = ctx->init_err;
-        xSemaphoreTake(ctx->done_sem, pdMS_TO_TICKS(1000));
-        free(ctx->ring);
-        vSemaphoreDelete(ctx->ready_sem);
-        vSemaphoreDelete(ctx->done_sem);
-        free(ctx);
+        xSemaphoreTake(ctx->c1_done_sem, pdMS_TO_TICKS(1000));
+        free_stream_ctx(ctx);
         return err;
     }
 
-    ESP_LOGI(TAG, "Continuous stream started on Core 1: %u Hz (period=%u us, ring=%u pairs)",
-             (unsigned)eff_hz, (unsigned)period_us, (unsigned)STREAM_RING_CAP);
+    BaseType_t ok0 = xTaskCreatePinnedToCore(stream_core0_drain_task, "stream_c0_drain", 3072, ctx,
+                                             configMAX_PRIORITIES - 4, &ctx->c0_drain_task, 0);
+    if (ok0 != pdPASS) {
+        atomic_store_explicit(&ctx->stop_req, true, memory_order_release);
+        xSemaphoreGive(ctx->stop_sem);
+        xSemaphoreTake(ctx->c1_done_sem, pdMS_TO_TICKS(2000));
+        free_stream_ctx(ctx);
+        return ESP_ERR_NO_MEM;
+    }
+
+    ESP_LOGI(TAG, "Core-1 IRAM-ISR stream started: %u Hz (ticks=%u@10MHz, SRAM=%u + PSRAM=%u pairs)",
+             (unsigned)eff_hz, (unsigned)period_ticks, (unsigned)SRAM_RING_CAP, (unsigned)psram_cap);
     *out_ctx = ctx;
     if (out_eff_hz) *out_eff_hz = eff_hz;
     return ESP_OK;
@@ -310,21 +479,21 @@ uint32_t sigcap_stream_read(sigcap_stream_ctx_t *ctx,
     if (!ctx || !dst || want_pairs == 0) return 0;
 
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000LL;
-    uint32_t rd = atomic_load_explicit(&ctx->rd_idx, memory_order_relaxed);
+    uint32_t rd = atomic_load_explicit(&ctx->psram_rd, memory_order_relaxed);
 
     while (true) {
-        uint32_t wr = atomic_load_explicit(&ctx->wr_idx, memory_order_acquire);
+        uint32_t wr = atomic_load_explicit(&ctx->psram_wr, memory_order_acquire);
         uint32_t avail = wr - rd;
         if (avail >= want_pairs) {
-            uint32_t idx = rd & STREAM_RING_MASK;
-            uint32_t first = STREAM_RING_CAP - idx;
+            uint32_t idx = rd & ctx->psram_mask;
+            uint32_t first = ctx->psram_cap - idx;
             if (first >= want_pairs) {
-                memcpy(dst, &ctx->ring[idx], want_pairs * sizeof(sigcap_sample_pair_t));
+                memcpy(dst, &ctx->psram_ring[idx], want_pairs * sizeof(sigcap_sample_pair_t));
             } else {
-                memcpy(dst, &ctx->ring[idx], first * sizeof(sigcap_sample_pair_t));
-                memcpy(dst + first, &ctx->ring[0], (want_pairs - first) * sizeof(sigcap_sample_pair_t));
+                memcpy(dst, &ctx->psram_ring[idx], first * sizeof(sigcap_sample_pair_t));
+                memcpy(dst + first, &ctx->psram_ring[0], (want_pairs - first) * sizeof(sigcap_sample_pair_t));
             }
-            atomic_store_explicit(&ctx->rd_idx, rd + want_pairs, memory_order_release);
+            atomic_store_explicit(&ctx->psram_rd, rd + want_pairs, memory_order_release);
 
             uint32_t cur_drops = atomic_load_explicit(&ctx->drop_total, memory_order_relaxed);
             uint32_t delta_drops = cur_drops - ctx->last_drop_reported;
@@ -347,7 +516,7 @@ uint32_t sigcap_stream_read(sigcap_stream_ctx_t *ctx,
             esp_timer_get_time() >= deadline) {
             return 0;
         }
-        vTaskDelay(pdMS_TO_TICKS(2));
+        vTaskDelay(pdMS_TO_TICKS(1));
     }
 }
 
@@ -355,14 +524,40 @@ void sigcap_stream_stop(sigcap_stream_ctx_t *ctx)
 {
     if (!ctx) return;
     atomic_store_explicit(&ctx->stop_req, true, memory_order_release);
-    if (ctx->c1_task) {
-        xTaskNotifyGive(ctx->c1_task);
-    }
-    xSemaphoreTake(ctx->done_sem, pdMS_TO_TICKS(2000));
-    ESP_LOGI(TAG, "Continuous stream stopped (total drops=%u)",
-             (unsigned)atomic_load_explicit(&ctx->drop_total, memory_order_relaxed));
-    free(ctx->ring);
-    vSemaphoreDelete(ctx->ready_sem);
-    vSemaphoreDelete(ctx->done_sem);
-    free(ctx);
+    xSemaphoreGive(ctx->stop_sem);
+    xSemaphoreTake(ctx->c1_done_sem, pdMS_TO_TICKS(2000));
+    xSemaphoreTake(ctx->c0_done_sem, pdMS_TO_TICKS(2000));
+
+    const uint32_t mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+    s_last_stats.valid            = true;
+    s_last_stats.eff_rate_hz      = ctx->eff_rate_hz;
+    s_last_stats.samples_produced = ctx->samples_produced;
+    s_last_stats.drop_late        = atomic_load_explicit(&ctx->drop_late, memory_order_relaxed);
+    s_last_stats.drop_rvs         = atomic_load_explicit(&ctx->drop_rvs, memory_order_relaxed);
+    s_last_stats.drop_sram        = atomic_load_explicit(&ctx->drop_sram, memory_order_relaxed);
+    s_last_stats.drop_psram       = atomic_load_explicit(&ctx->drop_psram, memory_order_relaxed);
+    s_last_stats.max_isr_ns       = (uint32_t)(((uint64_t)ctx->max_isr_cyc * 1000ull) / mhz);
+    s_last_stats.max_dt_ns        = (uint32_t)(((uint64_t)ctx->max_dt_cyc * 1000ull) / mhz);
+    s_last_stats.sram_peak        = ctx->sram_peak;
+    s_last_stats.psram_peak       = ctx->psram_peak;
+
+    ESP_LOGI(TAG, "Core-1 stream stopped: rate=%u Hz n=%u drops=(late=%u rvs=%u sram=%u psram=%u) max_isr=%u ns max_dt=%u ns sram_pk=%u psram_pk=%u",
+             (unsigned)s_last_stats.eff_rate_hz,
+             (unsigned)s_last_stats.samples_produced,
+             (unsigned)s_last_stats.drop_late,
+             (unsigned)s_last_stats.drop_rvs,
+             (unsigned)s_last_stats.drop_sram,
+             (unsigned)s_last_stats.drop_psram,
+             (unsigned)s_last_stats.max_isr_ns,
+             (unsigned)s_last_stats.max_dt_ns,
+             (unsigned)s_last_stats.sram_peak,
+             (unsigned)s_last_stats.psram_peak);
+
+    free_stream_ctx(ctx);
+}
+
+void sigcap_stream_get_last_stats(sigcap_stream_stats_t *out)
+{
+    if (!out) return;
+    *out = s_last_stats;
 }

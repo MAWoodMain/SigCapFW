@@ -21,7 +21,7 @@
 #define SIGCAP_BOARD_NAME           "SigCap"
 #define SIGCAP_BOARD_REV            "REV_A"
 #define SIGCAP_MODULE_NAME          "ESP32-S3-MINI-1-N4R2"
-#define SIGCAP_FW_VERSION           "0.4.0"
+#define SIGCAP_FW_VERSION           "0.5.0"
 
 #define SIGCAP_EXPECTED_FLASH_BYTES (4u * 1024u * 1024u)
 #define SIGCAP_EXPECTED_PSRAM_BYTES (2u * 1024u * 1024u)

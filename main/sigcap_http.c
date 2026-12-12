@@ -598,9 +598,9 @@ static esp_err_t handle_capture_stream(httpd_req_t *req)
 /* Gapless Core-1 ring-buffered continuous binary stream (68-byte prologue + repeated 16-byte SCHK chunks) */
 static esp_err_t handle_stream_continuous(httpd_req_t *req)
 {
-    uint32_t rate_hz = 5000;
-    uint32_t chunk   = 200;
-    uint32_t sclk_hz = 20000000;
+    uint32_t rate_hz = 20000;
+    uint32_t chunk   = 1000;
+    uint32_t sclk_hz = 26666667;
 
     char q[160] = {0};
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
@@ -616,10 +616,10 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
         }
     }
 
-    if (rate_hz < 500u)   rate_hz = 500u;
-    if (rate_hz > 25000u) rate_hz = 25000u;
-    if (chunk < 64u)      chunk   = 64u;
-    if (chunk > 1024u)    chunk   = 1024u;
+    if (rate_hz < 500u)    rate_hz = 500u;
+    if (rate_hz > 160000u) rate_hz = 160000u;
+    if (chunk < 64u)       chunk   = 64u;
+    if (chunk > 4096u)     chunk   = 4096u;
 
     if (!sigcap_state_lock(5000)) {
         return send_json_resp(req, "409 Conflict", sigcap_json_error("busy", "ADC busy"));
@@ -806,6 +806,7 @@ esp_err_t sigcap_http_start(void)
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port       = 80;
+    cfg.core_id           = 0; /* Keep HTTP/LwIP strictly on Core 0 so Core 1 is dedicated to ADC ISR */
     cfg.stack_size        = 8192;
     cfg.max_uri_handlers  = 24;
     cfg.send_wait_timeout = 3;

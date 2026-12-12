@@ -87,6 +87,12 @@ const sigcap_sample_pair_t *sigcap_capture_get_buffer(uint32_t *out_count)
     return s_buf;
 }
 
+sigcap_sample_pair_t *sigcap_capture_get_raw_buf(size_t *out_cap_pairs)
+{
+    if (out_cap_pairs) *out_cap_pairs = s_max_pairs;
+    return s_buf;
+}
+
 static void compute_stats(const sigcap_sample_pair_t *pairs, uint32_t count, bool is_current,
                           uint16_t range_reg, const sigcap_cal_t *cal, sigcap_chan_stats_t *st)
 {

@@ -2,6 +2,7 @@
 #include "sigcap_board.h"
 #include "sigcap_platform.h"
 #include "sigcap_state.h"
+#include "sigcap_stream.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -219,6 +220,22 @@ cJSON *sigcap_json_status(void)
         cJSON_AddNumberToObject(root, "last_capture_count", last.sample_count);
     } else {
         cJSON_AddNumberToObject(root, "last_capture_id", 0);
+    }
+
+    sigcap_stream_stats_t sst;
+    sigcap_stream_get_last_stats(&sst);
+    if (sst.valid) {
+        cJSON *so = cJSON_AddObjectToObject(root, "stream_stats");
+        cJSON_AddNumberToObject(so, "eff_rate_hz", sst.eff_rate_hz);
+        cJSON_AddNumberToObject(so, "samples_produced", sst.samples_produced);
+        cJSON_AddNumberToObject(so, "drop_late", sst.drop_late);
+        cJSON_AddNumberToObject(so, "drop_rvs", sst.drop_rvs);
+        cJSON_AddNumberToObject(so, "drop_sram", sst.drop_sram);
+        cJSON_AddNumberToObject(so, "drop_psram", sst.drop_psram);
+        cJSON_AddNumberToObject(so, "max_isr_ns", sst.max_isr_ns);
+        cJSON_AddNumberToObject(so, "max_dt_ns", sst.max_dt_ns);
+        cJSON_AddNumberToObject(so, "sram_peak", sst.sram_peak);
+        cJSON_AddNumberToObject(so, "psram_peak", sst.psram_peak);
     }
 
     return root;

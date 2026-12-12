@@ -66,6 +66,12 @@ size_t sigcap_capture_max_pairs(void);
 const sigcap_sample_pair_t *sigcap_capture_get_buffer(uint32_t *out_count);
 
 /**
+ * @brief Return mutable pointer to the backing PSRAM capture buffer for streaming reuse.
+ *        Caller MUST hold sigcap_state_lock().
+ */
+sigcap_sample_pair_t *sigcap_capture_get_raw_buf(size_t *out_cap_pairs);
+
+/**
  * @brief Acquire a finite synchronous block of (current, voltage) pairs.
  *
  * @param rate_hz  Requested sample rate per channel (0 = run as fast as possible).
