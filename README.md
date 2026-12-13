@@ -4,6 +4,8 @@ ESP-IDF firmware for **SigCap REV A** ([MAWoodMain/SigCapHW](https://github.com/
 
 All flashing, diagnostics, Wi-Fi provisioning, and capture run over **native USB Serial/JTAG** (USB-C J4, GPIO19/20; **no UART0 / J5 required**) and an optional **Wi-Fi HTTP REST + raw binary API** with **mDNS** (`sigcap-<mac>.local`), **CORS**, and **Chrome Local Network Access** (`Access-Control-Allow-Private-Network: true`) ready for web apps hosted on HTTPS (e.g. GitHub Pages).
 
+- **Browser Web Flasher (USB-C, latest build)**: [https://mawoodmain.github.io/SigCapFW/](https://mawoodmain.github.io/SigCapFW/)
+- **Companion Web App (`SigCapSW`)**: [https://mawoodmain.github.io/SigCapSW/](https://mawoodmain.github.io/SigCapSW/)
 - Full USB (WebSerial) & Wi-Fi (HTTP/Binary) protocol spec: [docs/API.md](docs/API.md)
 - Hardware bring-up observations: [docs/BRINGUP-LOG.md](docs/BRINGUP-LOG.md)
 

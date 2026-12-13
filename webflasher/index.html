@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SigCap REV A — Web Firmware Flasher</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316181d'/%3E%3Cpath d='M3 16 Q9 4 16 16 T29 16' fill='none' stroke='%2305bafa' stroke-width='2.6' stroke-linecap='round'/%3E%3Cpath d='M3 16 Q9 25 16 16 T29 16' fill='none' stroke='%2322c55e' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-page: #111317;
+      --bg-panel: #191c22;
+      --bg-elev: #20242d;
+      --bg-code: #0d0f13;
+      --border: rgba(255, 255, 255, 0.12);
+      --border-strong: rgba(255, 255, 255, 0.24);
+      --text: #f0f2f5;
+      --text-sec: rgba(240, 242, 245, 0.72);
+      --text-muted: rgba(240, 242, 245, 0.48);
+      --cyan: #05bafa;
+      --green: #22c55e;
+      --amber: #f6941f;
+      --red: #f43f3f;
+      --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-mono: 'IBM Plex Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      /* ESP Web Tools theme overrides */
+      --esp-tools-button-color: #05bafa;
+      --esp-tools-button-text-color: #091118;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 420px at 15% -10%, rgba(5, 186, 250, 0.10), transparent 60%),
+        radial-gradient(700px 360px at 88% -5%, rgba(34, 197, 94, 0.08), transparent 60%),
+        var(--bg-page);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .wrap {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 28px 18px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* Top Brand Bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+
+    .brand .sub {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-muted);
+      letter-spacing: 0.04em;
+    }
+
+    .nav-links {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .nav-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      color: var(--text);
+      text-decoration: none;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .nav-btn:hover {
+      border-color: var(--cyan);
+      background: var(--bg-elev);
+    }
+
+    .nav-btn.primary {
+      border-color: rgba(5, 186, 250, 0.55);
+      background: rgba(5, 186, 250, 0.14);
+      color: #dff7ff;
+    }
+
+    /* Panels */
+    .panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    }
+
+    .panel-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      background:
+        repeating-linear-gradient(
+          -45deg,
+          transparent 0,
+          transparent 4px,
+          rgba(255, 255, 255, 0.035) 4px,
+          rgba(255, 255, 255, 0.035) 4.5px
+        ),
+        var(--bg-elev);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--text-sec);
+    }
+
+    .panel-body {
+      padding: 16px 18px;
+    }
+
+    /* Build Telemetry Strip */
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    @media (max-width: 720px) {
+      .meta-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .meta-card {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 10px 12px;
+    }
+
+    .meta-lbl {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .meta-val {
+      font-family: var(--font-mono);
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .meta-val.cyan { color: var(--cyan); }
+    .meta-val.green { color: var(--green); }
+
+    .meta-val a {
+      color: var(--cyan);
+      text-decoration: none;
+    }
+
+    .meta-val a:hover { text-decoration: underline; }
+
+    /* Flash Hero */
+    .flash-hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 18px;
+    }
+
+    .flash-copy {
+      flex: 1 1 360px;
+    }
+
+    .flash-copy h2 {
+      margin: 0 0 6px;
+      font-size: 17px;
+      font-weight: 600;
+    }
+
+    .flash-copy p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-sec);
+    }
+
+    .flash-action {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+    }
+
+    @media (max-width: 640px) {
+      .flash-action { align-items: stretch; width: 100%; }
+    }
+
+    .flash-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 5px;
+      border: 1px solid var(--cyan);
+      background: linear-gradient(180deg, rgba(5, 186, 250, 0.28) 0%, rgba(5, 186, 250, 0.16) 100%);
+      color: #ffffff;
+      font-family: var(--font-mono);
+      font-size: 13.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      box-shadow: 0 0 18px rgba(5, 186, 250, 0.2);
+      transition: transform 0.1s, background 0.15s, box-shadow 0.15s;
+    }
+
+    .flash-btn:hover {
+      background: linear-gradient(180deg, rgba(5, 186, 250, 0.42) 0%, rgba(5, 186, 250, 0.24) 100%);
+      box-shadow: 0 0 24px rgba(5, 186, 250, 0.35);
+    }
+
+    .flash-btn:active { transform: translateY(1px); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      color: var(--text-sec);
+    }
+
+    .badge.ok {
+      border-color: rgba(34, 197, 94, 0.5);
+      background: rgba(34, 197, 94, 0.12);
+      color: var(--green);
+    }
+
+    .badge.warn {
+      border-color: rgba(246, 148, 31, 0.55);
+      background: rgba(246, 148, 31, 0.13);
+      color: var(--amber);
+    }
+
+    .callout {
+      margin-top: 14px;
+      padding: 10px 13px;
+      border-radius: 4px;
+      border-left: 3px solid var(--amber);
+      background: rgba(246, 148, 31, 0.09);
+      font-size: 12.5px;
+      color: var(--text-sec);
+    }
+
+    .callout.info {
+      border-left-color: var(--cyan);
+      background: rgba(5, 186, 250, 0.08);
+    }
+
+    .callout.err {
+      border-left-color: var(--red);
+      background: rgba(244, 63, 63, 0.12);
+      color: #ffd6d6;
+    }
+
+    .callout strong { color: var(--text); }
+
+    .steps {
+      margin: 0;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 13px;
+      color: var(--text-sec);
+    }
+
+    .steps strong { color: var(--text); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      color: #d7f3ff;
+    }
+
+    /* Artifacts / Partition Table */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    th {
+      text-align: left;
+      padding: 6px 8px;
+      font-size: 10px;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border-strong);
+    }
+
+    td {
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-sec);
+      vertical-align: middle;
+    }
+
+    td a {
+      color: var(--cyan);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    td a:hover { text-decoration: underline; }
+
+    .hash {
+      font-size: 11px;
+      color: var(--text-muted);
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .footer {
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 8px;
+    }
+
+    .footer a { color: var(--text-sec); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <svg width="34" height="34" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="6" fill="#16181d" stroke="rgba(255,255,255,0.16)" />
+          <path d="M3 16 Q9 4 16 16 T29 16" fill="none" stroke="#05bafa" stroke-width="2.4" stroke-linecap="round" />
+          <path d="M3 16 Q9 25 16 16 T29 16" fill="none" stroke="#22c55e" stroke-width="2.0" stroke-linecap="round" />
+        </svg>
+        <div>
+          <h1>SIGCAP WEB FLASHER</h1>
+          <div class="sub">ESP32-S3-MINI-1-N4R2 · NATIVE USB-C WEBSERIAL · NO UART REQUIRED</div>
+        </div>
+      </div>
+      <nav class="nav-links">
+        <a class="nav-btn primary" href="https://mawoodmain.github.io/SigCapSW/" target="_blank" rel="noopener">Open SigCapSW App →</a>
+        <a class="nav-btn" href="https://github.com/MAWoodMain/SigCapFW" target="_blank" rel="noopener">SigCapFW Repo</a>
+        <a class="nav-btn" href="https://github.com/MAWoodMain/SigCapHW" target="_blank" rel="noopener">SigCapHW Repo</a>
+      </nav>
+    </header>
+
+    <!-- Latest Build Metadata -->
+    <section class="panel">
+      <div class="panel-hdr">
+        <span>Latest Published Build</span>
+        <span id="build-badge" class="badge ok">● LOADING…</span>
+      </div>
+      <div class="panel-body">
+        <div class="meta-grid">
+          <div class="meta-card">
+            <div class="meta-lbl">Firmware Version</div>
+            <div class="meta-val cyan" id="meta-ver">—</div>
+          </div>
+          <div class="meta-card">
+            <div class="meta-lbl">Git Ref / Commit</div>
+            <div class="meta-val" id="meta-commit">—</div>
+          </div>
+          <div class="meta-card">
+            <div class="meta-lbl">Built (UTC)</div>
+            <div class="meta-val" id="meta-time">—</div>
+          </div>
+          <div class="meta-card">
+            <div class="meta-lbl">Target / SDK</div>
+            <div class="meta-val green" id="meta-sdk">ESP32-S3 · IDF v5.5.6</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- One-Click WebSerial Flasher -->
+    <section class="panel">
+      <div class="panel-hdr">
+        <span>Browser USB-C Flasher (ESP Web Tools)</span>
+        <span id="serial-badge" class="badge">CHECKING WEBSERIAL…</span>
+      </div>
+      <div class="panel-body">
+        <div class="flash-hero">
+          <div class="flash-copy">
+            <h2>Flash Latest SigCap REV A Firmware</h2>
+            <p>
+              Connect your SigCap REV A over <strong>USB-C (J4)</strong> using Chrome, Edge, or Brave and flash
+              directly from your browser. Your existing Wi-Fi credentials and NVS calibration are preserved unless
+              you check <em>Erase device</em>.
+            </p>
+          </div>
+          <div class="flash-action">
+            <esp-web-install-button manifest="./manifest.json">
+              <button slot="activate" class="flash-btn">⚡ FLASH LATEST FIRMWARE</button>
+              <span slot="unsupported" class="badge warn">WebSerial requires Chrome / Edge / Brave</span>
+              <span slot="not-allowed" class="badge warn">HTTPS or localhost required</span>
+            </esp-web-install-button>
+            <span class="sub" style="font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted);">
+              80 MHz QIO Flash · 80 MHz Quad PSRAM · 0-drop 80 kSPS
+            </span>
+          </div>
+        </div>
+
+        <div id="unsupported-warn" class="callout err" style="display: none;">
+          <strong>WebSerial API not detected in this browser.</strong>
+          Open this page in desktop <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong> over HTTPS to flash over USB-C, or download the merged binary below to flash with <code>esptool.py</code>.
+        </div>
+
+        <div class="callout">
+          <strong>Safety &amp; Bootloader Tip:</strong> Disconnect AC mains before flashing over USB-C. If automatic bootloader entry does not trigger, hold <strong>SW2 (BOOT)</strong>, tap <strong>SW1 (RST)</strong>, release <strong>BOOT</strong>, click <strong>Flash Latest Firmware</strong>, then tap <strong>SW1 (RST)</strong> once flashing completes.
+        </div>
+
+        <div class="callout info">
+          <strong>NVS Preservation:</strong> Standard updates flash <code>0x0000</code> (bootloader), <code>0x8000</code> (partition table), and <code>0x10000</code> (app) while leaving <code>0x9000</code> (NVS Wi-Fi credentials &amp; ADC calibration) untouched. Select <em>Erase device</em> in the flash dialog only if you want a clean factory wipe.
+        </div>
+      </div>
+    </section>
+
+    <!-- Flashing Steps -->
+    <section class="panel">
+      <div class="panel-hdr">
+        <span>Quick Start Workflow</span>
+        <span>USB-C → Wi-Fi → SigCapSW</span>
+      </div>
+      <div class="panel-body">
+        <ol class="steps">
+          <li><strong>Disconnect mains</strong> and connect SigCap REV A to your computer via <strong>USB-C (J4)</strong>.</li>
+          <li>Click <strong>⚡ FLASH LATEST FIRMWARE</strong> above and select the <strong>USB JTAG/serial debug unit</strong> port (<code>/dev/ttyACM*</code> or <code>COM*</code>).</li>
+          <li>After flashing completes, tap <strong>SW1 (RST)</strong> if the board does not reboot automatically.</li>
+          <li>Open the <a href="https://mawoodmain.github.io/SigCapSW/" target="_blank" rel="noopener" style="color: var(--cyan);">SigCapSW Web App</a>, connect via USB to configure Wi-Fi (if not already saved in NVS), or connect directly over your local network via <code>sigcap-xxxx.local</code> / IP.</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- Partition Map & Manual Downloads -->
+    <section class="panel">
+      <div class="panel-hdr">
+        <span>Flash Partition Map &amp; Direct Downloads</span>
+        <a href="./manifest.json" target="_blank" rel="noopener" style="color: var(--cyan); text-decoration: none;">manifest.json</a>
+      </div>
+      <div class="panel-body" style="padding: 8px 14px 14px; overflow-x: auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Offset</th>
+              <th>Artifact</th>
+              <th>Purpose</th>
+              <th>Size</th>
+              <th>SHA-256</th>
+            </tr>
+          </thead>
+          <tbody id="files-tbody">
+            <tr>
+              <td><code>0x0000</code></td>
+              <td><a href="./firmware/bootloader.bin" download>bootloader.bin</a></td>
+              <td>ESP32-S3 2nd-stage bootloader</td>
+              <td id="sz-bootloader">—</td>
+              <td class="hash" id="sha-bootloader">—</td>
+            </tr>
+            <tr>
+              <td><code>0x8000</code></td>
+              <td><a href="./firmware/partition-table.bin" download>partition-table.bin</a></td>
+              <td>4 MB custom partition table</td>
+              <td id="sz-partition">—</td>
+              <td class="hash" id="sha-partition">—</td>
+            </tr>
+            <tr>
+              <td><code>0x9000</code></td>
+              <td style="color: var(--green);"><em>nvs (24 KiB)</em></td>
+              <td>Wi-Fi credentials &amp; ADC calibration (preserved)</td>
+              <td>—</td>
+              <td class="hash">not overwritten by update</td>
+            </tr>
+            <tr>
+              <td><code>0x10000</code></td>
+              <td><a href="./firmware/sigcap.bin" download>sigcap.bin</a></td>
+              <td>SigCap REV A application firmware</td>
+              <td id="sz-app">—</td>
+              <td class="hash" id="sha-app">—</td>
+            </tr>
+            <tr>
+              <td><code>0x0000</code></td>
+              <td><a href="./firmware/sigcap-esp32s3-merged.bin" download>sigcap-esp32s3-merged.bin</a></td>
+              <td>Full merged factory image (<code>esptool.py</code> CLI)</td>
+              <td id="sz-merged">—</td>
+              <td class="hash" id="sha-merged">—</td>
+            </tr>
+          </tbody>
+        </table>
+        <div style="margin-top: 10px; display: flex; gap: 12px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 11.5px;">
+          <a href="./firmware/SHA256SUMS.txt" target="_blank" rel="noopener" style="color: var(--cyan);">Download SHA256SUMS.txt</a>
+          <a href="./firmware/flasher_args.json" target="_blank" rel="noopener" style="color: var(--cyan);">flasher_args.json</a>
+          <a href="https://github.com/MAWoodMain/SigCapFW/releases" target="_blank" rel="noopener" style="color: var(--text-sec);">All GitHub Releases →</a>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      Powered by <a href="https://esphome.github.io/esp-web-tools/" target="_blank" rel="noopener">ESP Web Tools</a> ·
+      Built automatically by GitHub Actions from <a href="https://github.com/MAWoodMain/SigCapFW" target="_blank" rel="noopener">MAWoodMain/SigCapFW</a>
+    </footer>
+  </div>
+
+  <script>
+    const serialBadge = document.getElementById('serial-badge');
+    const unsupportedWarn = document.getElementById('unsupported-warn');
+    if ('serial' in navigator) {
+      serialBadge.textContent = '● WEBSERIAL READY';
+      serialBadge.classList.add('ok');
+    } else {
+      serialBadge.textContent = '⚠ WEBSERIAL UNAVAILABLE';
+      serialBadge.classList.add('warn');
+      unsupportedWarn.style.display = 'block';
+    }
+
+    function fmtSize(bytes) {
+      if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+      if (bytes >= 1048576) return (bytes / 1048576).toFixed(2) + ' MB';
+      return (bytes / 1024).toFixed(1) + ' KiB';
+    }
+
+    async function loadBuildInfo() {
+      const badge = document.getElementById('build-badge');
+      try {
+        const res = await fetch('./build-info.json', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const info = await res.json();
+
+        document.getElementById('meta-ver').textContent = 'v' + (info.fw_version || 'unknown');
+        const commitEl = document.getElementById('meta-commit');
+        const refLabel = info.ref_name || 'main';
+        const shortSha = (info.sha || '').slice(0, 7);
+        if (info.sha && info.repo) {
+          commitEl.innerHTML = `${refLabel} · <a href="https://github.com/${info.repo}/commit/${info.sha}" target="_blank" rel="noopener">${shortSha}</a>`;
+        } else {
+          commitEl.textContent = `${refLabel} · ${shortSha || '—'}`;
+        }
+        document.getElementById('meta-time').textContent = info.built_at_utc || '—';
+        if (info.idf_version) {
+          document.getElementById('meta-sdk').textContent = `ESP32-S3 · IDF ${info.idf_version}`;
+        }
+
+        const files = info.files || {};
+        const map = [
+          ['bootloader.bin', 'bootloader'],
+          ['partition-table.bin', 'partition'],
+          ['sigcap.bin', 'app'],
+          ['sigcap-esp32s3-merged.bin', 'merged'],
+        ];
+        for (const [fname, id] of map) {
+          const f = files[fname];
+          if (!f) continue;
+          const szEl = document.getElementById('sz-' + id);
+          const shaEl = document.getElementById('sha-' + id);
+          if (szEl) szEl.textContent = fmtSize(f.size);
+          if (shaEl) {
+            shaEl.textContent = f.sha256 || '—';
+            shaEl.title = f.sha256 || '';
+          }
+        }
+
+        badge.textContent = `● READY · v${info.fw_version || '?'}`;
+      } catch (err) {
+        badge.textContent = '⚠ BUILD INFO MISSING';
+        badge.classList.remove('ok');
+        badge.classList.add('warn');
+      }
+    }
+
+    loadBuildInfo();
+  </script>
+</body>
+</html>
