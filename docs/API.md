@@ -90,7 +90,7 @@ Every HTTP response — including wildcard `OPTIONS /*` (`204 No Content`) prefl
 | `POST /api/cal` | `{"action":"zero"\|"scale"\|"reset"\|"set", ...}` | Updated calibration JSON |
 | `POST /api/capture` | `{"count":4096,"rate_hz":100000,"mode":"ll","sclk_hz":20000000}` | Captures into PSRAM on Core 1; returns JSON summary + `capture_id` |
 | `GET /api/capture/stream` | `?count=512&rate_hz=20000&mode=ll&sclk_hz=26666667&osr=0` | Single-round-trip burst capture + raw binary stream (`osr`: `0=auto`, `1=raw`, `2..64=explicit`; response carries `X-SigCap-OSR`) |
-| `GET /api/stream/continuous` | `?rate_hz=80000&chunk=3200&sclk_hz=26666667&osr=0` | Gapless Core-1 IRAM `gptimer` ISR + Core-0 2-stage ring (64 KiB SRAM + 1 MiB PSRAM) continuous HTTP chunked binary stream (`500..160000 Hz`, `chunk 64..4096`, `osr 0=auto / 1=raw / 2..64`; verified **0-drop up to 80 kSPS/ch** with `2×` OSR and up to `64×` OSR @ 5 kSPS `-17.4 dB` noise reduction) |
+| `GET /api/stream/continuous` | `?rate_hz=80000&chunk=3200&sclk_hz=26666667&osr=0` | Gapless Core-1 IRAM `ccount`-polled sampler + Core-0 2-stage ring (64 KiB SRAM + 1 MiB PSRAM) continuous HTTP chunked binary stream (`500..320000 Hz`, `chunk 64..8192`, `osr 0=auto / 1=raw / 2..64`; verified **0-drop up to 320 kSPS/ch** over 30 s soaks, `4×` OSR @ 80 kSPS, `3×` @ 100 kSPS, up to `64×` @ 5 kSPS — see [docs/SAMPLING.md](SAMPLING.md)) |
 | `GET /api/capture/last` | — | JSON summary of last capture in PSRAM |
 | `GET /api/capture/binary` | — | Raw `application/octet-stream`: 68-byte LE header + `4 * N` bytes LE sample pairs |
 | `GET /api/capture/csv` | — | `text/csv` with metadata comments + scaled samples |

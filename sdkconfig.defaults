@@ -30,6 +30,8 @@ CONFIG_FREERTOS_HZ=1000
 
 # Task watchdog: keep enabled, 10s timeout for long memory/capture tests
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+# Core 0 remains protected by INT_WDT; Core 1 masks low/med interrupts during active IRAM-poll streaming
+CONFIG_ESP_INT_WDT_CHECK_CPU1=n
 
 # Main task stack generous for CLI and test routines
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

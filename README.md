@@ -6,6 +6,8 @@ All flashing, diagnostics, Wi-Fi provisioning, and capture run over **native USB
 
 - **Browser Web Flasher (USB-C, latest build)**: [https://mawoodmain.github.io/SigCapFW/](https://mawoodmain.github.io/SigCapFW/)
 - **Companion Web App (`SigCapSW`)**: [https://mawoodmain.github.io/SigCapSW/](https://mawoodmain.github.io/SigCapSW/)
+- **Headless CLI & Python SDK (`SigCapCLI`)**: [https://github.com/MAWoodMain/SigCapCLI](https://github.com/MAWoodMain/SigCapCLI)
+- **End-to-End Sampling & Data Pipeline (ADC → Wi-Fi / USB, Timing Diagrams & Benchmarks)**: [docs/SAMPLING.md](docs/SAMPLING.md)
 - Full USB (WebSerial) & Wi-Fi (HTTP/Binary) protocol spec: [docs/API.md](docs/API.md)
 - Hardware bring-up observations: [docs/BRINGUP-LOG.md](docs/BRINGUP-LOG.md)
 

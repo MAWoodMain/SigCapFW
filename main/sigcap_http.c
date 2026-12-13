@@ -628,9 +628,9 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
     }
 
     if (rate_hz < 500u)    rate_hz = 500u;
-    if (rate_hz > 160000u) rate_hz = 160000u;
+    if (rate_hz > 320000u) rate_hz = 320000u;
     if (chunk < 64u)       chunk   = 64u;
-    if (chunk > 4096u)     chunk   = 4096u;
+    if (chunk > 8192u)     chunk   = 8192u;
 
     if (!sigcap_state_lock(5000)) {
         return send_json_resp(req, "409 Conflict", sigcap_json_error("busy", "ADC busy"));
