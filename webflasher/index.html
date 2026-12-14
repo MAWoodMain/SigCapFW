@@ -386,6 +386,203 @@
     }
 
     .footer a { color: var(--text-sec); }
+
+    /* Label Generator & Printer Panel */
+    .lbl-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .lbl-controls-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .btn-sm {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 13px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elev);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, transform 0.08s;
+    }
+
+    .btn-sm:hover:not(:disabled) {
+      border-color: var(--cyan);
+      background: rgba(5, 186, 250, 0.14);
+    }
+
+    .btn-sm:active:not(:disabled) { transform: translateY(1px); }
+
+    .btn-sm:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
+    .btn-sm.accent {
+      border-color: rgba(5, 186, 250, 0.7);
+      background: linear-gradient(180deg, rgba(5, 186, 250, 0.25) 0%, rgba(5, 186, 250, 0.14) 100%);
+      color: #ffffff;
+    }
+
+    .btn-sm.green {
+      border-color: rgba(34, 197, 94, 0.65);
+      background: linear-gradient(180deg, rgba(34, 197, 94, 0.24) 0%, rgba(34, 197, 94, 0.12) 100%);
+      color: #eafff2;
+    }
+
+    .lbl-select,
+    .lbl-input {
+      background: var(--bg-code);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 7px 10px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    .lbl-select:focus,
+    .lbl-input:focus {
+      border-color: var(--cyan);
+    }
+
+    .lbl-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-sec);
+      cursor: pointer;
+      user-select: none;
+      padding: 6px 9px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--bg-code);
+    }
+
+    .lbl-preview-stage {
+      background:
+        radial-gradient(600px 200px at 50% 0%, rgba(255, 255, 255, 0.05), transparent 70%),
+        #0c0e12;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 20px 16px 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .lbl-card-frame {
+      background: #ffffff;
+      border-radius: 12px;
+      padding: 12px 18px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.14);
+      max-width: 100%;
+    }
+
+    #label-canvas {
+      display: block;
+      width: 100%;
+      max-width: 680px;
+      height: auto;
+      image-rendering: pixelated;
+    }
+
+    .lbl-preview-meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      text-align: center;
+      word-break: break-all;
+    }
+
+    .lbl-form-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    @media (max-width: 720px) {
+      .lbl-form-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 480px) {
+      .lbl-form-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .lbl-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .lbl-field.span-full {
+      grid-column: 1 / -1;
+    }
+
+    .lbl-field label {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .lbl-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .lbl-cmd-box {
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: #d7f3ff;
+    }
+
+    .lbl-cmd-box.show { display: flex; }
+
+    .callout.ok {
+      border-left-color: var(--green);
+      background: rgba(34, 197, 94, 0.10);
+      color: #d9ffe8;
+    }
   </style>
 </head>
 <body>
@@ -480,18 +677,102 @@
       </div>
     </section>
 
+    <!-- Unit Label Generator & Thermal Printer -->
+    <section class="panel" id="label-panel">
+      <div class="panel-hdr">
+        <span>Unit Label Generator &amp; Thermal Printer</span>
+        <span id="lbl-status-badge" class="badge ok">● DYMO LW 450 · S0722430</span>
+      </div>
+      <div class="panel-body">
+        <div class="lbl-toolbar">
+          <div class="lbl-controls-row">
+            <button id="btn-read-unit" class="btn-sm accent" type="button">🔌 Read Attached Unit (USB-C)</button>
+            <label class="lbl-check" title="Include official OSHW gear mark on label">
+              <input id="chk-oshw" type="checkbox" checked />
+              <span>OSHW Mark</span>
+            </label>
+          </div>
+          <div class="lbl-controls-row">
+            <select id="sel-label-size" class="lbl-select" aria-label="DYMO label size">
+              <option value="S0722430" selected>S0722430 / 99014 (54 × 101 mm Self-Adhesive)</option>
+              <option value="S0929100">S0929100 / 30374 (51 × 89 mm Card Stock)</option>
+            </select>
+            <select id="sel-density" class="lbl-select" aria-label="DYMO print density">
+              <option value="light">Density: Light</option>
+              <option value="medium">Density: Medium</option>
+              <option value="normal" selected>Density: Normal</option>
+              <option value="dark">Density: Dark</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="lbl-preview-stage">
+          <div class="lbl-card-frame">
+            <canvas id="label-canvas" width="1108" height="608"></canvas>
+          </div>
+          <div id="lbl-preview-meta" class="lbl-preview-meta"></div>
+        </div>
+
+        <div class="lbl-form-grid">
+          <div class="lbl-field">
+            <label for="in-mac">MAC / USB Serial</label>
+            <input id="in-mac" class="lbl-input" type="text" value="1C:29:04:C3:CD:5C" spellcheck="false" />
+          </div>
+          <div class="lbl-field">
+            <label for="in-unit-id">Unit ID</label>
+            <input id="in-unit-id" class="lbl-input" type="text" value="CD5C" maxlength="6" spellcheck="false" />
+          </div>
+          <div class="lbl-field">
+            <label for="in-mdns">mDNS / Hostname</label>
+            <input id="in-mdns" class="lbl-input" type="text" value="sigcap-cd5c.local" spellcheck="false" />
+          </div>
+          <div class="lbl-field">
+            <label for="in-rev">Hardware Revision</label>
+            <input id="in-rev" class="lbl-input" type="text" value="REV A" maxlength="8" spellcheck="false" />
+          </div>
+          <div class="lbl-field">
+            <label for="in-cal-i">J2 Current (mV/A)</label>
+            <input id="in-cal-i" class="lbl-input" type="number" step="0.01" value="40.83" />
+          </div>
+          <div class="lbl-field">
+            <label for="in-cal-v">J3 Voltage (mV/V)</label>
+            <input id="in-cal-v" class="lbl-input" type="number" step="0.001" value="4.158" />
+          </div>
+          <div class="lbl-field span-full">
+            <label for="in-app-url">QR Direct-Connect Base URL (?host=&lt;mdns&gt; appended automatically)</label>
+            <input id="in-app-url" class="lbl-input" type="url" value="https://mawoodmain.github.io/SigCapSW/" spellcheck="false" />
+          </div>
+        </div>
+
+        <div class="lbl-actions">
+          <button id="btn-print-browser" class="btn-sm green" type="button">🖨️ Print (Browser / OS)</button>
+          <button id="btn-print-webusb" class="btn-sm accent" type="button">⚡ Direct USB Print (DYMO LW 450)</button>
+          <button id="btn-dl-dymo" class="btn-sm" type="button">⬇ Download Raw .dymo</button>
+          <button id="btn-dl-png" class="btn-sm" type="button">⬇ Download 300 DPI PNG</button>
+        </div>
+
+        <div id="lbl-cmd-box" class="lbl-cmd-box">
+          <span id="lbl-cmd-text"></span>
+          <button id="btn-copy-cmd" class="btn-sm" type="button" style="padding: 4px 9px; font-size: 11px;">Copy CUPS Command</button>
+        </div>
+
+        <div id="lbl-feedback" class="callout info" style="display: none;"></div>
+      </div>
+    </section>
+
     <!-- Flashing Steps -->
     <section class="panel">
       <div class="panel-hdr">
         <span>Quick Start Workflow</span>
-        <span>USB-C → Wi-Fi → SigCapSW</span>
+        <span>USB-C → Flash → Label → SigCapSW</span>
       </div>
       <div class="panel-body">
         <ol class="steps">
           <li><strong>Disconnect mains</strong> and connect SigCap REV A to your computer via <strong>USB-C (J4)</strong>.</li>
           <li>Click <strong>⚡ FLASH LATEST FIRMWARE</strong> above and select the <strong>USB JTAG/serial debug unit</strong> port (<code>/dev/ttyACM*</code> or <code>COM*</code>).</li>
           <li>After flashing completes, tap <strong>SW1 (RST)</strong> if the board does not reboot automatically.</li>
-          <li>Open the <a href="https://mawoodmain.github.io/SigCapSW/" target="_blank" rel="noopener" style="color: var(--cyan);">SigCapSW Web App</a>, connect via USB to configure Wi-Fi (if not already saved in NVS), or connect directly over your local network via <code>sigcap-xxxx.local</code> / IP.</li>
+          <li>Click <strong>🔌 Read Attached Unit (USB-C)</strong> in the <strong>Unit Label Generator</strong> above to pull the board's MAC, mDNS hostname, and calibration, then print an enclosure label directly or download the raw <code>.dymo</code> raster file for a LabelWriter 450.</li>
+          <li>Open the <a href="https://mawoodmain.github.io/SigCapSW/" target="_blank" rel="noopener" style="color: var(--cyan);">SigCapSW Web App</a> (or scan the printed QR code), connect via USB to configure Wi-Fi, or connect directly over your local network via <code>sigcap-xxxx.local</code> / IP.</li>
         </ol>
       </div>
     </section>
@@ -632,6 +913,214 @@
     }
 
     loadBuildInfo();
+  </script>
+
+  <script type="module">
+    import {
+      LABEL_PRESETS,
+      deriveUnitFromMac,
+      encodeDymoLw450FromCanvas,
+      normalizeMac,
+      printCanvasInBrowser,
+      printDymoWebUsb,
+      readSigCapUnitOverWebSerial,
+      renderSigCapLabel,
+      triggerDownload,
+    } from './label-printer.js';
+
+    const canvas = document.getElementById('label-canvas');
+    const metaEl = document.getElementById('lbl-preview-meta');
+    const badgeEl = document.getElementById('lbl-status-badge');
+    const feedbackEl = document.getElementById('lbl-feedback');
+    const cmdBox = document.getElementById('lbl-cmd-box');
+    const cmdText = document.getElementById('lbl-cmd-text');
+
+    const selSize = document.getElementById('sel-label-size');
+    const selDensity = document.getElementById('sel-density');
+    const chkOshw = document.getElementById('chk-oshw');
+    const inMac = document.getElementById('in-mac');
+    const inUnitId = document.getElementById('in-unit-id');
+    const inMdns = document.getElementById('in-mdns');
+    const inRev = document.getElementById('in-rev');
+    const inCalI = document.getElementById('in-cal-i');
+    const inCalV = document.getElementById('in-cal-v');
+    const inAppUrl = document.getElementById('in-app-url');
+
+    const btnRead = document.getElementById('btn-read-unit');
+    const btnPrintBrowser = document.getElementById('btn-print-browser');
+    const btnPrintUsb = document.getElementById('btn-print-webusb');
+    const btnDlDymo = document.getElementById('btn-dl-dymo');
+    const btnDlPng = document.getElementById('btn-dl-png');
+    const btnCopyCmd = document.getElementById('btn-copy-cmd');
+
+    if (!('serial' in navigator)) {
+      btnRead.disabled = true;
+      btnRead.title = 'WebSerial requires Chrome, Edge, or Brave over HTTPS / localhost';
+    }
+    if (!('usb' in navigator)) {
+      btnPrintUsb.disabled = true;
+      btnPrintUsb.title = 'WebUSB requires Chrome, Edge, or Brave over HTTPS / localhost';
+    }
+
+    let unitIdEdited = false;
+    let mdnsEdited = false;
+
+    function setFeedback(kind, html) {
+      feedbackEl.className = 'callout ' + kind;
+      feedbackEl.innerHTML = html;
+      feedbackEl.style.display = 'block';
+    }
+
+    function getFormInfo() {
+      return {
+        rev: inRev.value.trim() || 'REV A',
+        mac: inMac.value.trim(),
+        unitId: inUnitId.value.trim(),
+        mdns: inMdns.value.trim(),
+        iMvPerA: parseFloat(inCalI.value),
+        vMvPerV: parseFloat(inCalV.value),
+        appBaseUrl: inAppUrl.value.trim() || 'https://mawoodmain.github.io/SigCapSW/',
+        showOshw: chkOshw.checked,
+      };
+    }
+
+    function fileStem() {
+      const uid = (inUnitId.value.trim() || 'unit').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      return `sigcap-${uid}-${selSize.value}`;
+    }
+
+    function updatePreview() {
+      const presetId = selSize.value;
+      const preset = LABEL_PRESETS[presetId] || LABEL_PRESETS.S0722430;
+      badgeEl.textContent = `● DYMO LW 450 · ${preset.id}`;
+      try {
+        const res = renderSigCapLabel(canvas, getFormInfo(), presetId, { binarize: true });
+        metaEl.textContent =
+          `QR → ${res.qrUrl}  ·  QR v${res.qrVersion} (${res.qrSize}×${res.qrSize})  ·  ${preset.canvasW}×${preset.canvasH} px @ 300 DPI (${preset.widthMm}×${preset.heightMm} mm)`;
+      } catch (err) {
+        metaEl.textContent = `Render error: ${err.message || err}`;
+      }
+    }
+
+    inMac.addEventListener('input', () => {
+      const derived = deriveUnitFromMac(inMac.value);
+      if (!unitIdEdited) inUnitId.value = derived.unitId;
+      if (!mdnsEdited) inMdns.value = derived.mdns;
+      updatePreview();
+    });
+    inUnitId.addEventListener('input', () => { unitIdEdited = true; updatePreview(); });
+    inMdns.addEventListener('input', () => { mdnsEdited = true; updatePreview(); });
+    for (const el of [selSize, selDensity, chkOshw, inRev, inCalI, inCalV, inAppUrl]) {
+      el.addEventListener('input', updatePreview);
+      el.addEventListener('change', updatePreview);
+    }
+
+    btnRead.addEventListener('click', async () => {
+      btnRead.disabled = true;
+      try {
+        const unit = await readSigCapUnitOverWebSerial({
+          onStatus: (msg) => setFeedback('info', `<strong>USB-C Read:</strong> ${msg}`),
+        });
+        inMac.value = unit.mac || inMac.value;
+        inUnitId.value = unit.unitId || inUnitId.value;
+        inMdns.value = unit.mdns || inMdns.value;
+        inRev.value = unit.rev || inRev.value;
+        inCalI.value = Number(unit.iMvPerA).toFixed(2);
+        inCalV.value = Number(unit.vMvPerV).toFixed(3);
+        unitIdEdited = false;
+        mdnsEdited = false;
+        updatePreview();
+        const calBadge = unit.calibrated ? 'NVS calibrated' : 'nominal defaults';
+        const ipNote = unit.ip ? ` · Wi-Fi IP <code>${unit.ip}</code>` : '';
+        setFeedback(
+          'ok',
+          `<strong>Unit Read Complete:</strong> <code>${unit.board} ${unit.rev}</code> · Unit <code>${unit.unitId}</code> · MAC <code>${unit.mac}</code> · FW <code>v${unit.fwVersion || '?'}</code> (${calBadge}${ipNote}). Serial port closed cleanly.`,
+        );
+      } catch (err) {
+        if (err && err.name === 'NotFoundError') {
+          setFeedback('info', '<strong>Cancelled:</strong> No USB serial port selected.');
+        } else {
+          setFeedback('err', `<strong>USB Read Failed:</strong> ${err.message || err}`);
+        }
+      } finally {
+        btnRead.disabled = !('serial' in navigator);
+      }
+    });
+
+    btnPrintBrowser.addEventListener('click', () => {
+      updatePreview();
+      printCanvasInBrowser(canvas, selSize.value);
+    });
+
+    btnPrintUsb.addEventListener('click', async () => {
+      btnPrintUsb.disabled = true;
+      try {
+        updatePreview();
+        const raw = encodeDymoLw450FromCanvas(canvas, selSize.value, {
+          highRes600: true,
+          density: selDensity.value,
+        });
+        await printDymoWebUsb(raw, {
+          onStatus: (msg) => setFeedback('info', `<strong>DYMO WebUSB:</strong> ${msg}`),
+        });
+        setFeedback(
+          'ok',
+          `<strong>Printed via WebUSB:</strong> Sent ${raw.length.toLocaleString()} bytes (300×600 DPI ${selSize.value}) to DYMO LabelWriter 450.`,
+        );
+      } catch (err) {
+        if (err && err.name === 'NotFoundError') {
+          setFeedback('info', '<strong>Cancelled:</strong> No DYMO USB printer selected.');
+        } else {
+          const fname = `${fileStem()}.dymo`;
+          cmdText.textContent = `lp -d LabelWriter-450 -o raw ~/Downloads/${fname}`;
+          cmdBox.classList.add('show');
+          setFeedback('warn', `<strong>WebUSB Print Blocked:</strong> ${err.message || err}`);
+        }
+      } finally {
+        btnPrintUsb.disabled = !('usb' in navigator);
+      }
+    });
+
+    btnDlDymo.addEventListener('click', () => {
+      updatePreview();
+      const raw = encodeDymoLw450FromCanvas(canvas, selSize.value, {
+        highRes600: true,
+        density: selDensity.value,
+      });
+      const fname = `${fileStem()}.dymo`;
+      triggerDownload(new Blob([raw], { type: 'application/octet-stream' }), fname);
+      cmdText.textContent = `lp -d LabelWriter-450 -o raw ~/Downloads/${fname}`;
+      cmdBox.classList.add('show');
+      setFeedback(
+        'ok',
+        `<strong>Downloaded <code>${fname}</code></strong> (${raw.length.toLocaleString()} bytes, 300×600 DPI DYMO LW 450 raw raster). Print on Linux/macOS with the CUPS raw command above.`,
+      );
+    });
+
+    btnDlPng.addEventListener('click', () => {
+      updatePreview();
+      const fname = `${fileStem()}.png`;
+      canvas.toBlob((blob) => {
+        if (blob) triggerDownload(blob, fname);
+      }, 'image/png');
+      setFeedback('ok', `<strong>Downloaded <code>${fname}</code></strong> (${canvas.width}×${canvas.height} px 1-bit monochrome @ 300 DPI).`);
+    });
+
+    btnCopyCmd.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(cmdText.textContent);
+        btnCopyCmd.textContent = 'Copied!';
+        setTimeout(() => { btnCopyCmd.textContent = 'Copy CUPS Command'; }, 1500);
+      } catch {
+        btnCopyCmd.textContent = 'Select & Copy';
+      }
+    });
+
+    // Initial render (and re-render once web fonts settle)
+    updatePreview();
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(updatePreview);
+    }
   </script>
 </body>
 </html>
