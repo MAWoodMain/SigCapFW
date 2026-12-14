@@ -706,6 +706,8 @@
           </div>
         </div>
 
+        <div id="lbl-feedback" class="callout info" style="display: none; margin-top: 0; margin-bottom: 12px;"></div>
+
         <div class="lbl-preview-stage">
           <div class="lbl-card-frame">
             <canvas id="label-canvas" width="1108" height="608"></canvas>
@@ -755,8 +757,6 @@
           <span id="lbl-cmd-text"></span>
           <button id="btn-copy-cmd" class="btn-sm" type="button" style="padding: 4px 9px; font-size: 11px;">Copy CUPS Command</button>
         </div>
-
-        <div id="lbl-feedback" class="callout info" style="display: none;"></div>
       </div>
     </section>
 
@@ -1016,7 +1016,9 @@
     }
 
     btnRead.addEventListener('click', async () => {
+      const origLabel = btnRead.textContent;
       btnRead.disabled = true;
+      btnRead.textContent = '⏳ Reading USB-C…';
       try {
         const unit = await readSigCapUnitOverWebSerial({
           onStatus: (msg) => setFeedback('info', `<strong>USB-C Read:</strong> ${msg}`),
@@ -1043,6 +1045,7 @@
           setFeedback('err', `<strong>USB Read Failed:</strong> ${err.message || err}`);
         }
       } finally {
+        btnRead.textContent = origLabel;
         btnRead.disabled = !('serial' in navigator);
       }
     });

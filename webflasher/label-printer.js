@@ -602,6 +602,8 @@ export function encodeDymoLw450FromCanvas(canvas, presetId = 'S0722430', opts = 
 
 // ---------------------------------------------------------------------------
 // WebSerial: Read live SigCap unit identity via `api status`
+// Uses a single continuous reader pump + `sigcap>` prompt sync (matching SigCapSW)
+// so bytes are never lost to orphaned Promise.race() reads.
 // ---------------------------------------------------------------------------
 export async function readSigCapUnitOverWebSerial({ allPorts = false, onStatus } = {}) {
   if (!('serial' in navigator)) {
@@ -612,67 +614,117 @@ export async function readSigCapUnitOverWebSerial({ allPorts = false, onStatus }
     allPorts ? {} : { filters: [{ usbVendorId: 0x303a, usbProductId: 0x1001 }] },
   );
 
-  await port.open({ baudRate: 115200 });
+  if (!port.readable || !port.writable) {
+    await port.open({ baudRate: 115200 });
+  }
   try {
     await port.setSignals?.({ dataTerminalReady: false, requestToSend: false });
   } catch {
     // Ignore platforms that do not expose DTR/RTS
   }
 
-  let reader = null;
-  let writer = null;
+  if (!port.readable || !port.writable) {
+    throw new Error('Serial port streams unavailable.');
+  }
+
+  const reader = port.readable.getReader();
+  const writer = port.writable.getWriter();
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
 
-  try {
-    onStatus?.('Querying unit identity (`api status`)…');
-    reader = port.readable.getReader();
-    writer = port.writable.getWriter();
+  let rxBuf = '';
+  let closed = false;
+  let waiters = [];
 
-    let rxBuf = '';
-    const deadline = Date.now() + 4500;
-    let sent = false;
+  const notifyWaiters = () => {
+    for (const w of [...waiters]) w.check();
+  };
 
-    const readLoop = (async () => {
-      while (Date.now() < deadline) {
-        const remaining = Math.max(50, deadline - Date.now());
-        const res = await Promise.race([
-          reader.read(),
-          new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), Math.min(250, remaining))),
-        ]);
-        if (res.timeout) {
-          if (!sent) {
-            await writer.write(encoder.encode('\r\napi status\r\n'));
-            sent = true;
-          }
-          continue;
-        }
-        if (res.done) break;
-        if (res.value) {
-          rxBuf += decoder.decode(res.value, { stream: true });
-          const startIdx = rxBuf.indexOf('BEGIN_JSON');
-          const endIdx = rxBuf.indexOf('END_JSON', startIdx >= 0 ? startIdx : 0);
-          if (startIdx >= 0 && endIdx > startIdx) {
-            const rawJson = rxBuf.slice(startIdx + 'BEGIN_JSON'.length, endIdx).trim();
-            return JSON.parse(rawJson);
-          }
+  const pumpPromise = (async () => {
+    try {
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value && value.length > 0) {
+          rxBuf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+          notifyWaiters();
         }
       }
-      throw new Error('Timed out waiting for `api status` JSON response. Confirm SigCapFW is running and tap SW1 (RST) if needed.');
-    })();
+    } catch {
+      // Cancelled on clean close or port unplugged
+    }
+  })();
 
-    // Send an initial newline + command right away after short settle
-    await new Promise((r) => setTimeout(r, 120));
-    await writer.write(encoder.encode('\r\napi status\r\n'));
-    sent = true;
+  const writeLine = async (cmd) => {
+    // Single LF (\n) avoids double-prompting esp_console in dumb mode
+    await writer.write(encoder.encode(cmd.trim() + '\n'));
+  };
 
-    const data = await readLoop;
+  const waitFor = (predicate, timeoutMs, label) =>
+    new Promise((resolve, reject) => {
+      if (predicate(rxBuf)) {
+        resolve(rxBuf);
+        return;
+      }
+      const timer = setTimeout(() => {
+        waiters = waiters.filter((w) => w !== waiter);
+        reject(new Error(`USB timeout waiting for ${label}`));
+      }, timeoutMs);
+      const waiter = {
+        check: () => {
+          if (predicate(rxBuf)) {
+            clearTimeout(timer);
+            waiters = waiters.filter((w) => w !== waiter);
+            resolve(rxBuf);
+          }
+        },
+      };
+      waiters.push(waiter);
+    });
+
+  try {
+    // Step 1: Sync with `sigcap>` console prompt (handles freshly flashed/booting boards)
+    onStatus?.('Syncing with SigCap USB console…');
+    const syncDeadline = Date.now() + 6000;
+    let synced = false;
+    while (Date.now() < syncDeadline) {
+      rxBuf = '';
+      await writeLine('');
+      try {
+        await waitFor((b) => b.includes('sigcap>'), 700, 'sigcap> prompt');
+        await new Promise((r) => setTimeout(r, 80));
+        rxBuf = '';
+        synced = true;
+        break;
+      } catch {
+        // Retry until boot log finishes
+      }
+    }
+    if (!synced) {
+      throw new Error('No response from SigCap USB console (expected "sigcap>" prompt). Confirm SigCapFW is running and tap SW1 (RST) if needed.');
+    }
+
+    // Step 2: Query machine JSON status
+    onStatus?.('Querying unit identity (`api status`)…');
+    rxBuf = '';
+    await writeLine('api status');
+    const text = await waitFor(
+      (b) => b.includes('BEGIN_JSON\n') && b.indexOf('\nEND_JSON', b.indexOf('BEGIN_JSON\n')) >= 0,
+      5000,
+      'api status JSON',
+    );
+    const startIdx = text.indexOf('BEGIN_JSON\n');
+    const endIdx = text.indexOf('\nEND_JSON', startIdx);
+    const rawJson = text.slice(startIdx + 'BEGIN_JSON\n'.length, endIdx).trim();
+    const data = JSON.parse(rawJson);
+
     const mac = normalizeMac(data.mac || '');
     const derived = deriveUnitFromMac(mac);
     const mdns = data.wifi?.mdns_name || derived.mdns;
     const hostname = data.wifi?.hostname || mdns.replace(/\.local$/i, '');
     const unitId = hostname.includes('-') ? hostname.split('-').pop().toUpperCase() : derived.unitId;
     const cal = data.calibration || {};
+    const ip = data.wifi?.ip && data.wifi.ip !== '0.0.0.0' ? data.wifi.ip : '';
 
     return {
       board: data.board || 'SigCap',
@@ -682,21 +734,25 @@ export async function readSigCapUnitOverWebSerial({ allPorts = false, onStatus }
       mac,
       unitId,
       mdns,
-      ip: data.wifi?.ip || '',
+      ip,
       iMvPerA: typeof cal.i_v_per_a === 'number' ? +(cal.i_v_per_a * 1000).toFixed(3) : DEFAULT_UNIT_INFO.iMvPerA,
       vMvPerV: typeof cal.v_v_per_v === 'number' ? +(cal.v_v_per_v * 1000).toFixed(4) : DEFAULT_UNIT_INFO.vMvPerV,
       calibrated: Boolean(cal.valid),
       raw: data,
     };
   } finally {
+    closed = true;
     try {
-      await reader?.cancel();
+      await reader.cancel();
     } catch { /* ignore */ }
     try {
-      reader?.releaseLock();
+      await pumpPromise;
     } catch { /* ignore */ }
     try {
-      writer?.releaseLock();
+      reader.releaseLock();
+    } catch { /* ignore */ }
+    try {
+      writer.releaseLock();
     } catch { /* ignore */ }
     try {
       await port.close();
