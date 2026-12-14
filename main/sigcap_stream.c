@@ -1,3 +1,4 @@
+#include "sigcap_telemetry.h"
 #include "sigcap_stream.h"
 #include "sigcap_board.h"
 #include "sigcap_capture.h"
@@ -540,6 +541,7 @@ uint32_t sigcap_stream_read(sigcap_stream_ctx_t *ctx,
             uint32_t cur_drops = atomic_load_explicit(&ctx->drop_total, memory_order_relaxed);
             uint32_t delta_drops = cur_drops - ctx->last_drop_reported;
             ctx->last_drop_reported = cur_drops;
+            sigcap_telemetry_feed(dst, want_pairs, delta_drops, avail > ctx->psram_cap / 2);
             if (out_dropped) {
                 *out_dropped = (delta_drops > 65535u) ? 65535u : (uint16_t)delta_drops;
             }

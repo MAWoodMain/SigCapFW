@@ -1,3 +1,4 @@
+#include "sigcap_telemetry.h"
 #include "sigcap_http.h"
 #include "sigcap_board.h"
 #include "sigcap_cal.h"
@@ -99,7 +100,7 @@ static esp_err_t handle_root(httpd_req_t *req)
     cJSON_AddStringToObject(root, "fw_version", SIGCAP_FW_VERSION);
     cJSON *eps = cJSON_AddArrayToObject(root, "endpoints");
     const char *list[] = {
-        "GET /api/status",
+        "GET /api/status", "GET /api/telemetry", "POST /api/telemetry",
         "GET /api/wifi",
         "GET /api/wifi/scan",
         "POST /api/wifi",
@@ -128,6 +129,25 @@ static esp_err_t handle_root(httpd_req_t *req)
 static esp_err_t handle_status(httpd_req_t *req)
 {
     return send_json_resp(req, "200 OK", sigcap_json_status());
+}
+
+static esp_err_t handle_telemetry(httpd_req_t *req)
+{
+    if (req->method == HTTP_POST) {
+        cJSON *body = read_json_body(req);
+        cJSON *on = cJSON_GetObjectItemCaseSensitive(body, "enabled");
+        if (!cJSON_IsBool(on)) {
+            cJSON_Delete(body);
+            return send_json_resp(req, "400 Bad Request", sigcap_json_error("bad_json", "Expected enabled boolean"));
+        }
+        esp_err_t err = sigcap_telemetry_set(cJSON_IsTrue(on));
+        cJSON_Delete(body);
+        if (err != ESP_OK) {
+            return send_json_resp(req, err == ESP_ERR_TIMEOUT ? "409 Conflict" : "500 Internal Server Error",
+                                  sigcap_json_error("telemetry", esp_err_to_name(err)));
+        }
+    }
+    return send_json_resp(req, "200 OK", sigcap_json_telemetry());
 }
 
 static esp_err_t handle_wifi_get(httpd_req_t *req)
@@ -692,6 +712,7 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
 
     err = httpd_resp_send_chunk(req, (const char *)&hdr, (ssize_t)sizeof(hdr));
 
+    sigcap_telemetry_begin(eff_hz);
     uint32_t seq = 0;
     while (err == ESP_OK) {
         uint16_t dropped = 0;
@@ -714,6 +735,7 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
         err = httpd_resp_send_chunk(req, (const char *)tx_buf, (ssize_t)frame_len);
     }
 
+    sigcap_telemetry_end();
     sigcap_stream_stop(sctx);
     free(tx_buf);
     sigcap_state_unlock();
@@ -839,6 +861,8 @@ esp_err_t sigcap_http_start(void)
     const httpd_uri_t uris[] = {
         {.uri = "/*",                  .method = HTTP_OPTIONS, .handler = handle_options},
         {.uri = "/",                   .method = HTTP_GET,     .handler = handle_root},
+        {.uri = "/api/telemetry",      .method = HTTP_GET,     .handler = handle_telemetry},
+        {.uri = "/api/telemetry",      .method = HTTP_POST,    .handler = handle_telemetry},
         {.uri = "/api/status",         .method = HTTP_GET,     .handler = handle_status},
         {.uri = "/api/wifi",           .method = HTTP_GET,     .handler = handle_wifi_get},
         {.uri = "/api/wifi/scan",      .method = HTTP_GET,     .handler = handle_wifi_scan},

@@ -1,3 +1,4 @@
+#include "sigcap_telemetry.h"
 #include "sigcap_json.h"
 #include "sigcap_board.h"
 #include "sigcap_platform.h"
@@ -164,6 +165,16 @@ cJSON *sigcap_json_error(const char *code, const char *message)
     return o;
 }
 
+cJSON *sigcap_json_telemetry(void)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "enabled", sigcap_telemetry_enabled());
+    cJSON_AddNumberToObject(o, "port", SIGCAP_TELEMETRY_PORT);
+    cJSON_AddNumberToObject(o, "interval_ms", 1000);
+    return o;
+}
+
 cJSON *sigcap_json_status(void)
 {
     sigcap_platform_info_t info;
@@ -197,6 +208,7 @@ cJSON *sigcap_json_status(void)
         cJSON_AddNumberToObject(root, "temp_c", info.temp_celsius);
     }
 
+    cJSON_AddItemToObject(root, "telemetry", sigcap_json_telemetry());
     cJSON_AddItemToObject(root, "wifi", sigcap_json_wifi_status());
 
     ads8681w_t *ai = sigcap_state_adc_i();

@@ -1,3 +1,4 @@
+#include "sigcap_telemetry.h"
 #include "sigcap_cli.h"
 #include "sigcap_board.h"
 #include "sigcap_capture.h"
@@ -409,7 +410,7 @@ static int cmd_api(int argc, char **argv)
 {
     if (argc < 2) {
         cJSON *o = sigcap_json_error("usage",
-            "api status | api log <quiet|info> | api wifi <get|scan|set|json|ap|clear|off> | "
+            "api status | api telemetry <get|on|off> | api log <quiet|info> | api wifi <get|scan|set|json|ap|clear|off> | "
             "api adc <regs|read|config|testpat> | api cal <get|zero|reset> | "
             "api capture [-n N] [-r Hz] [-m bb|spi1|dio|ll] [-s MHz] [-f json|b64] | api selftest");
         sigcap_json_print_framed(o);
@@ -422,6 +423,20 @@ static int cmd_api(int argc, char **argv)
         sigcap_json_print_framed(o);
         cJSON_Delete(o);
         return 0;
+    }
+
+    if (!strcmp(argv[1], "telemetry")) {
+        esp_err_t err = ESP_ERR_INVALID_ARG;
+        if (argc == 3) {
+            if (!strcmp(argv[2], "get")) err = ESP_OK;
+            if (!strcmp(argv[2], "on")) err = sigcap_telemetry_set(true);
+            if (!strcmp(argv[2], "off")) err = sigcap_telemetry_set(false);
+        }
+        cJSON *o = err == ESP_OK ? sigcap_json_telemetry()
+                                 : sigcap_json_error("telemetry", esp_err_to_name(err));
+        sigcap_json_print_framed(o);
+        cJSON_Delete(o);
+        return err != ESP_OK;
     }
 
     if (strcmp(argv[1], "log") == 0 && argc >= 3) {
@@ -755,7 +770,7 @@ esp_err_t sigcap_cli_start(ads8681w_t *adc_i, ads8681w_t *adc_v, sigcap_cal_t *c
     esp_console_register_help_command();
 
     const esp_console_cmd_t cmds[] = {
-        {.command = "api",      .help = "Machine JSON API (WebSerial): status|log|wifi|adc|cal|capture|selftest", .func = cmd_api},
+        {.command = "api",      .help = "Machine JSON API (WebSerial): status|telemetry|log|wifi|adc|cal|capture|selftest", .func = cmd_api},
         {.command = "info",     .help = "Print chip, flash, PSRAM, power mux, temp, cal, and Wi-Fi status",       .func = cmd_info},
         {.command = "memtest",  .help = "Run PSRAM integrity & bandwidth test [kib]",                             .func = cmd_memtest},
         {.command = "selftest", .help = "Run full automated REV A hardware bring-up test suite",                  .func = cmd_selftest},

@@ -92,6 +92,9 @@ esp_err_t ads8681w_bb_transfer32(ads8681w_t *dev, uint32_t tx_word, uint32_t *rx
  */
 esp_err_t ads8681w_bb_read16_single(ads8681w_t *dev, uint16_t *out_code, uint32_t *conv_ns);
 
+/* Simultaneous REV A conversion, nonblocking if either ADC is busy. */
+bool ads8681w_bb_pair(ads8681w_t *i, ads8681w_t *v, sigcap_sample_pair_t *pair);
+
 /**
  * @brief Read a 16-bit result via short 8-clock dual-SDO bit-bang frame (SDI=0, SDO1_CONFIG=11b).
  */

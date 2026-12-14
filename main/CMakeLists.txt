@@ -7,6 +7,8 @@ idf_component_register(
         "sigcap_cal.c"
         "sigcap_capture.c"
         "sigcap_stream.c"
+        "sigcap_meter.c"
+        "sigcap_telemetry.c"
         "sigcap_state.c"
         "sigcap_json.c"
         "sigcap_http.c"
@@ -28,6 +30,7 @@ idf_component_register(
         esp_timer
         esp_wifi
         json
+        lwip
         mbedtls
         mdns
         nvs_flash

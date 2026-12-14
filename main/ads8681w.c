@@ -705,3 +705,32 @@ esp_err_t ads8681w_exit_spi(ads8681w_t *dev)
     }
     return err;
 }
+
+bool ads8681w_bb_pair(ads8681w_t *i, ads8681w_t *v, sigcap_sample_pair_t *pair)
+{
+    // Both buses are in GPIO bank 0 on REV A. A single CS edge launches
+    // both conversions. The current frame returns the previous conversion.
+    if (i->transport != ADS8681W_TRANSPORT_BITBANG || v->transport != ADS8681W_TRANSPORT_BITBANG)
+        return false;
+    uint32_t ready = (1u << i->cfg.gpio_rvs) | (1u << v->cfg.gpio_rvs);
+    if ((GPIO.in & ready) != ready) return false;
+    uint32_t cs = (1u << i->cfg.gpio_cs) | (1u << v->cfg.gpio_cs);
+    uint32_t clk = (1u << i->cfg.gpio_sclk) | (1u << v->cfg.gpio_sclk);
+    uint32_t half = i->bb_half_period_cycles;
+    GPIO.out_w1tc = clk | (1u << i->cfg.gpio_sdi) | (1u << v->cfg.gpio_sdi);
+    GPIO.out_w1tc = cs;
+    delay_cycles(half);
+    uint16_t ci = 0, cv = 0;
+    for (int bit = 0; bit < 16; ++bit) {
+        GPIO.out_w1ts = clk;
+        uint32_t pins = GPIO.in;
+        ci = (ci << 1) | ((pins >> i->cfg.gpio_sdo0) & 1u);
+        cv = (cv << 1) | ((pins >> v->cfg.gpio_sdo0) & 1u);
+        delay_cycles(half);
+        GPIO.out_w1tc = clk;
+        delay_cycles(half);
+    }
+    GPIO.out_w1ts = cs;
+    *pair = (sigcap_sample_pair_t){ci, cv};
+    return true;
+}

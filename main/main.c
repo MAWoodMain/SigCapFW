@@ -1,3 +1,4 @@
+#include "sigcap_telemetry.h"
 #include <stdio.h>
 
 #include "esp_log.h"
@@ -96,6 +97,7 @@ void app_main(void)
              SIGCAP_V_ADC_REF, esp_err_to_name(ev));
 
     /* Auto-connect Wi-Fi STA + mDNS + HTTP REST/Binary API if credentials saved in NVS */
+    ESP_ERROR_CHECK_WITHOUT_ABORT(sigcap_telemetry_init());
     sigcap_wifi_init_boot();
 
     printf("Type 'help' for commands, 'api status' for JSON (WebSerial), or 'selftest' for HW checks.\n");

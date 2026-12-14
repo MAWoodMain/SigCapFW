@@ -18,6 +18,7 @@ extern "C" {
  * @brief Build unified JSON objects shared by both USB WebSerial (`api ...`) and Wi-Fi HTTP (`/api/...`).
  *        Caller owns the returned cJSON* and must call cJSON_Delete().
  */
+cJSON *sigcap_json_telemetry(void);
 cJSON *sigcap_json_status(void);
 cJSON *sigcap_json_wifi_status(void);
 cJSON *sigcap_json_wifi_scan(const sigcap_wifi_ap_t *list, size_t count);
