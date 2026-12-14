@@ -57,9 +57,9 @@ export const LABEL_PRESETS = {
 export const DEFAULT_UNIT_INFO = {
   board: 'SigCap',
   rev: 'REV A',
-  unitId: 'CD5C',
-  mdns: 'sigcap-cd5c.local',
-  mac: '1C:29:04:C3:CD:5C',
+  unitId: '',
+  mdns: '',
+  mac: '',
   module: 'ESP32-S3-MINI-1-N4R2',
   iMvPerA: 40.83,
   vMvPerV: 4.158,
@@ -75,7 +75,8 @@ export function normalizeMac(raw) {
 
 export function deriveUnitFromMac(mac) {
   const hex = String(mac || '').toUpperCase().replace(/[^0-9A-F]/g, '');
-  const suffix = hex.length >= 4 ? hex.slice(-4) : '0000';
+  if (hex.length < 4) return { unitId: '', mdns: '' };
+  const suffix = hex.slice(-4);
   return {
     unitId: suffix,
     mdns: `sigcap-${suffix.toLowerCase()}.local`,
@@ -230,12 +231,14 @@ export function renderSigCapLabel(canvas, rawInfo, presetId = 'S0722430', { bina
   const mono = (px, weight = 700) => `${weight} ${px}px "DejaVu Sans Mono", "IBM Plex Mono", "Liberation Mono", Consolas, monospace`;
 
   const rev = (info.rev || 'REV A').replace(/_/g, ' ').toUpperCase();
-  const mac = normalizeMac(info.mac || DEFAULT_UNIT_INFO.mac);
-  const mdns = (info.mdns || DEFAULT_UNIT_INFO.mdns).trim();
-  const unitId = (info.unitId || deriveUnitFromMac(mac).unitId).toUpperCase().slice(0, 6);
+  const mac = normalizeMac(info.mac || '') || 'XX:XX:XX:XX:XX:XX';
+  const mdns = (info.mdns || '').trim() || 'sigcap-xxxx.local';
+  const derivedUid = deriveUnitFromMac(info.mac || '').unitId;
+  const unitId = ((info.unitId || derivedUid || 'XXXX').trim()).toUpperCase().slice(0, 6);
   const iMv = Number.isFinite(Number(info.iMvPerA)) ? Number(info.iMvPerA) : DEFAULT_UNIT_INFO.iMvPerA;
   const vMv = Number.isFinite(Number(info.vMvPerV)) ? Number(info.vMvPerV) : DEFAULT_UNIT_INFO.vMvPerV;
-  const qrUrl = buildConnectUrl({ ...info, mdns });
+  const hasRealHost = Boolean((info.mdns || '').trim());
+  const qrUrl = buildConnectUrl({ ...info, mdns: hasRealHost ? mdns : '' });
 
   const M = isLarge ? 10 : 8;
   const R = isLarge ? 18 : 16;
@@ -352,7 +355,7 @@ export function renderSigCapLabel(canvas, rawInfo, presetId = 'S0722430', { bina
 
   const cleanBase = (info.appBaseUrl || DEFAULT_UNIT_INFO.appBaseUrl).replace(/^https?:\/\//i, '').replace(/\/+$/, '');
   drawFitText(ctx, cleanBase, qrCx, capY + (isLarge ? 32 : 29), QR_COL_W - 22, (p) => narrow(p, 700), isLarge ? 21 : 19, 13, 'center');
-  drawFitText(ctx, `?host=${mdns}`, qrCx, capY + (isLarge ? 59 : 53), QR_COL_W - 22, (p) => mono(p, 700), isLarge ? 18 : 16, 11, 'center');
+  drawFitText(ctx, hasRealHost ? `?host=${mdns}` : '?host=sigcap-xxxx.local', qrCx, capY + (isLarge ? 59 : 53), QR_COL_W - 22, (p) => mono(p, 700), isLarge ? 18 : 16, 11, 'center');
 
   // -------------------------------------------------------------------------
   // LEFT COLUMN: DEVICE IDENTITY & BENCH SPECS

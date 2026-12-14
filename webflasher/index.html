@@ -718,15 +718,15 @@
         <div class="lbl-form-grid">
           <div class="lbl-field">
             <label for="in-mac">MAC / USB Serial</label>
-            <input id="in-mac" class="lbl-input" type="text" value="1C:29:04:C3:CD:5C" spellcheck="false" />
+            <input id="in-mac" class="lbl-input" type="text" value="" placeholder="Read USB-C or enter MAC" spellcheck="false" />
           </div>
           <div class="lbl-field">
             <label for="in-unit-id">Unit ID</label>
-            <input id="in-unit-id" class="lbl-input" type="text" value="CD5C" maxlength="6" spellcheck="false" />
+            <input id="in-unit-id" class="lbl-input" type="text" value="" placeholder="Auto from MAC" maxlength="6" spellcheck="false" />
           </div>
           <div class="lbl-field">
             <label for="in-mdns">mDNS / Hostname</label>
-            <input id="in-mdns" class="lbl-input" type="text" value="sigcap-cd5c.local" spellcheck="false" />
+            <input id="in-mdns" class="lbl-input" type="text" value="" placeholder="sigcap-xxxx.local" spellcheck="false" />
           </div>
           <div class="lbl-field">
             <label for="in-rev">Hardware Revision</label>
@@ -989,14 +989,37 @@
       return `sigcap-${uid}-${selSize.value}`;
     }
 
+    function hasUnitIdentity() {
+      return Boolean(inMac.value.trim() || inMdns.value.trim() || inUnitId.value.trim());
+    }
+
     function updatePreview() {
       const presetId = selSize.value;
       const preset = LABEL_PRESETS[presetId] || LABEL_PRESETS.S0722430;
+      const populated = hasUnitIdentity();
       badgeEl.textContent = `● DYMO LW 450 · ${preset.id}`;
+
+      const needTip = populated ? '' : 'Read attached unit over USB-C or enter MAC / hostname first';
+      btnPrintBrowser.disabled = !populated;
+      btnPrintBrowser.title = needTip;
+      btnPrintUsb.disabled = !populated || !('usb' in navigator);
+      btnPrintUsb.title = !('usb' in navigator)
+        ? 'WebUSB requires Chrome, Edge, or Brave over HTTPS / localhost'
+        : needTip;
+      btnDlDymo.disabled = !populated;
+      btnDlDymo.title = needTip;
+      btnDlPng.disabled = !populated;
+      btnDlPng.title = needTip;
+
       try {
         const res = renderSigCapLabel(canvas, getFormInfo(), presetId, { binarize: true });
-        metaEl.textContent =
-          `QR → ${res.qrUrl}  ·  QR v${res.qrVersion} (${res.qrSize}×${res.qrSize})  ·  ${preset.canvasW}×${preset.canvasH} px @ 300 DPI (${preset.widthMm}×${preset.heightMm} mm)`;
+        if (!populated) {
+          metaEl.textContent =
+            `Template preview — click "Read Attached Unit (USB-C)" or enter a MAC / hostname to enable printing (${preset.canvasW}×${preset.canvasH} px @ 300 DPI)`;
+        } else {
+          metaEl.textContent =
+            `QR → ${res.qrUrl}  ·  QR v${res.qrVersion} (${res.qrSize}×${res.qrSize})  ·  ${preset.canvasW}×${preset.canvasH} px @ 300 DPI (${preset.widthMm}×${preset.heightMm} mm)`;
+        }
       } catch (err) {
         metaEl.textContent = `Render error: ${err.message || err}`;
       }
