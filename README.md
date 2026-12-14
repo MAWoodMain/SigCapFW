@@ -4,12 +4,22 @@ ESP-IDF firmware for **SigCap REV A** ([MAWoodMain/SigCapHW](https://github.com/
 
 All flashing, diagnostics, Wi-Fi provisioning, and capture run over **native USB Serial/JTAG** (USB-C J4, GPIO19/20; **no UART0 / J5 required**) and an optional **Wi-Fi HTTP REST + raw binary API** with **mDNS** (`sigcap-<mac>.local`), **CORS**, and **Chrome Local Network Access** (`Access-Control-Allow-Private-Network: true`) ready for web apps hosted on HTTPS (e.g. GitHub Pages).
 
-- **Browser Web Flasher (USB-C, latest build)**: [https://mawoodmain.github.io/SigCapFW/](https://mawoodmain.github.io/SigCapFW/)
+- **Browser Web Flasher & Label Printer (easiest way to flash & label over USB-C)**: [https://mawoodmain.github.io/SigCapFW/](https://mawoodmain.github.io/SigCapFW/)
 - **Companion Web App (`SigCapSW`)**: [https://mawoodmain.github.io/SigCapSW/](https://mawoodmain.github.io/SigCapSW/)
 - **Headless CLI & Python SDK (`SigCapCLI`)**: [https://github.com/MAWoodMain/SigCapCLI](https://github.com/MAWoodMain/SigCapCLI)
 - **End-to-End Sampling & Data Pipeline (ADC → Wi-Fi / USB, Timing Diagrams & Benchmarks)**: [docs/SAMPLING.md](docs/SAMPLING.md)
 - Full USB (WebSerial) & Wi-Fi (HTTP/Binary) protocol spec: [docs/API.md](docs/API.md)
 - Hardware bring-up observations: [docs/BRINGUP-LOG.md](docs/BRINGUP-LOG.md)
+
+## Flashing & Unit Labeling (Recommended)
+
+The easiest way to flash a SigCap unit is directly from Chrome, Edge, or Brave using the hosted **Web Firmware Flasher**:
+
+👉 **[https://mawoodmain.github.io/SigCapFW/](https://mawoodmain.github.io/SigCapFW/)**
+
+1. **Disconnect AC mains** and plug SigCap REV A into your computer via **USB-C (J4)** — no ESP-IDF toolchain or external USB-UART adapter is required.
+2. Click **Flash Latest Firmware** to install the latest CI-built image over WebSerial (existing NVS Wi-Fi credentials and ADC calibration are preserved unless *Erase device* is selected).
+3. **Print a unit label:** Immediately after flashing, use the built-in **Unit Label Generator & Thermal Printer** on the same page. Click **Read Attached Unit (USB-C)** to pull the board's MAC address, mDNS hostname (`sigcap-xxxx.local`), revision, and BNC calibration directly over WebSerial, generating a 300 DPI nameplate with the OSHW mark and a QR code linking straight to `SigCapSW` (`?host=sigcap-xxxx.local`). Supports **DYMO S0722430 / 99014** (`54 × 101 mm` self-adhesive) and **S0929100 / 30374** (`51 × 89 mm` card stock) via browser printing, direct WebUSB printing to a DYMO LabelWriter 450, or raw `.dymo` / 300 DPI `.png` download.
 
 ## Toolchain & SDK
 
