@@ -506,6 +506,7 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
 
     ESP_LOGI(TAG, "Core-1 IRAM-poll stream started: %u Hz (osr=%ux, cyc=%u@%uMHz, SRAM=%u + PSRAM=%u pairs)",
              (unsigned)eff_hz, (unsigned)eff_osr, (unsigned)period_cycles, (unsigned)mhz, (unsigned)SRAM_RING_CAP, (unsigned)psram_cap);
+    sigcap_telemetry_begin(eff_hz);
     *out_ctx = ctx;
     if (out_eff_hz) *out_eff_hz = eff_hz;
     if (out_eff_osr) *out_eff_osr = eff_osr;
@@ -598,6 +599,7 @@ void sigcap_stream_stop(sigcap_stream_ctx_t *ctx)
              (unsigned)s_last_stats.sram_peak,
              (unsigned)s_last_stats.psram_peak);
 
+    sigcap_telemetry_end();
     free_stream_ctx(ctx);
 }
 

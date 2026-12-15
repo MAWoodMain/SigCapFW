@@ -26,5 +26,13 @@ int main(void)
     sigcap_meter_add(&m, p, 1, 32768);
     r = sigcap_meter_read(&m, 4000, 0, 65535, 1, 1);
     assert(r.va == 0 && r.pf == 0 && isfinite(r.pf));
+    // A load active for only 10% of a window contributes just its on-time.
+    m = (sigcap_meter_t){0};
+    for (int j = 0; j < 400; ++j) {
+        p[j] = (sigcap_sample_pair_t){32768 + (j < 40 ? 10 : 0), 32868};
+    }
+    sigcap_meter_add(&m, p, 400, 32768);
+    r = sigcap_meter_read(&m, 400, 32768, 32768, 1, 1);
+    assert(r.watts == 100 && r.irms == sqrt(10) && r.i_dc == 1);
     puts("Meter tests passed");
 }

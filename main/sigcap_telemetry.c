@@ -23,7 +23,7 @@ typedef struct {
     sigcap_cal_t cal;
     uint32_t rate, drops, skipped, seq;
     uint16_t i_range, v_range;
-    bool streaming;
+    bool streaming, incomplete;
     int64_t end_us;
 } window_t;
 
@@ -50,6 +50,7 @@ static void finish_window(void)
     }
     active.meter = (sigcap_meter_t){0};
     active.drops = active.skipped = 0;
+    active.incomplete = false;
 }
 
 static void begin_window(uint32_t rate, bool streaming)
@@ -64,17 +65,25 @@ static void begin_window(uint32_t rate, bool streaming)
 
 static void idle_tick(void *arg)
 {
-    if (!sigcap_telemetry_enabled() || !sigcap_state_lock(0)) return;
+    // A foreground operation can take the ADC between conversions. Discard
+    // the first result after a missed tick, even if the pause was very short.
+    static uint32_t missed;
+    if (!sigcap_telemetry_enabled()) return;
+    if (!sigcap_state_lock(0)) {
+        ++missed;
+        return;
+    }
     if (!active.streaming && sigcap_telemetry_enabled()) {
         int64_t now = esp_timer_get_time();
         sigcap_sample_pair_t pair;
         bool ready = ads8681w_bb_pair(sigcap_state_adc_i(), sigcap_state_adc_v(), &pair);
-        if (!ready || !last_idle || now - last_idle > 4 * IDLE_US ||
+        if (!ready || missed || !last_idle || now - last_idle > 4 * IDLE_US ||
             active.i_range != sigcap_state_adc_i()->cached_range_reg ||
             active.v_range != sigcap_state_adc_v()->cached_range_reg ||
             memcmp(&active.cal, sigcap_state_cal(), sizeof(active.cal))) {
             if (last_idle) {
-                active.skipped += (now - last_idle) / IDLE_US;
+                active.skipped = missed ? missed : (uint32_t)((now - last_idle) / IDLE_US);
+                active.incomplete = true;
                 finish_window();
             }
             begin_window(IDLE_RATE, false);
@@ -82,6 +91,7 @@ static void idle_tick(void *arg)
             sigcap_meter_add(&active.meter, &pair, 1, (int)active.cal.v_zero_code);
             if (active.meter.count == IDLE_RATE) finish_window();
         }
+        missed = 0;
         last_idle = ready ? now : 0;
     }
     sigcap_state_unlock();
@@ -127,10 +137,15 @@ void sigcap_telemetry_feed(const sigcap_sample_pair_t *pairs, uint32_t count,
                            uint32_t drops, bool pressure)
 {
     if (!sigcap_telemetry_enabled()) return;
+    bool gap = drops != 0;
     while (count) {
         uint32_t n = active.rate - active.meter.count - active.skipped;
         if (n > count) n = count;
+        // One chunk can straddle a boundary. Count a loss only once but
+        // mark both windows suspect because the loss position is unknown.
+        active.incomplete |= gap;
         active.drops += drops;
+        drops = 0;
         if (pressure) active.skipped += n;
         else sigcap_meter_add(&active.meter, pairs, n, (int)active.cal.v_zero_code);
         if (active.meter.count + active.skipped == active.rate) finish_window();
@@ -162,7 +177,7 @@ static void telemetry_task(void *arg)
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     int fd = -1;
-    double wh = 0;
+    double wh = 0, covered = 0;
     for (;;) {
         window_t w;
         if (!xQueueReceive(windows, &w, pdMS_TO_TICKS(1500)) || !sigcap_telemetry_enabled()) {
@@ -172,10 +187,13 @@ static void telemetry_task(void *arg)
         }
         const char *mode = w.streaming ? "stream" : "idle";
         double seconds = (double)w.meter.count / w.rate;
-        bool valid = w.meter.count && !w.drops && !w.skipped;
+        bool valid = w.meter.count && !w.incomplete && !w.skipped;
         sigcap_reading_t r = calculate(&w);
         double delta = r.watts * seconds / 3600;
-        if (valid) wh += delta;
+        if (valid) {
+            wh += delta;
+            covered += seconds;
+        }
         sigcap_wifi_status_t wifi;
         sigcap_wifi_get_status(&wifi);
         if (!wifi.connected && strcmp(wifi.mode, "ap")) continue;
@@ -183,19 +201,20 @@ static void telemetry_task(void *arg)
         int n = snprintf(data, sizeof(data),
             "{\"device\":\"SigCap\",\"id\":\"%02X%02X%02X%02X%02X%02X\",\"fw\":\"%s\","
             "\"seq\":%u,\"uptime\":%u,\"mode\":\"%s\",\"rate\":%u,\"samples\":%u,"
+            "\"covered_s\":%.6f,\"wh\":%.9f,"
             "\"duration_us\":%u,\"complete\":%s,"
             "\"drops\":%u,\"skipped\":%u,\"rssi\":%d,\"calibrated\":%s,\"valid\":%s",
             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], SIGCAP_FW_VERSION,
             (unsigned)w.seq, (unsigned)(w.end_us / 1000000), mode, (unsigned)w.rate, (unsigned)w.meter.count,
-            (unsigned)(seconds * 1000000 + 0.5), valid && w.meter.count == w.rate ? "true" : "false",
+            covered, wh, (unsigned)(seconds * 1000000 + 0.5), valid && w.meter.count == w.rate ? "true" : "false",
             (unsigned)w.drops, (unsigned)w.skipped, wifi.rssi, w.cal.valid ? "true" : "false",
             valid ? "true" : "false");
         if (n < 0 || n >= sizeof(data)) continue;
         if (valid) {
             int extra = snprintf(data + n, sizeof(data) - n,
                 ",\"vrms\":%.3f,\"irms\":%.6f,\"watts\":%.4f,\"va\":%.4f,\"pf\":%.5f,"
-                "\"hz\":%.3f,\"wh\":%.9f,\"delta_wh\":%.9f,\"i_dc\":%.6f,\"v_dc\":%.3f",
-                r.vrms, r.irms, r.watts, r.va, r.pf, r.hz, wh, delta, r.i_dc, r.v_dc);
+                "\"hz\":%.3f,\"delta_wh\":%.9f,\"i_dc\":%.6f,\"v_dc\":%.3f",
+                r.vrms, r.irms, r.watts, r.va, r.pf, r.hz, delta, r.i_dc, r.v_dc);
             if (extra < 0 || extra >= sizeof(data) - n) continue;
             n += extra;
         }

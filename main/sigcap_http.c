@@ -712,7 +712,6 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
 
     err = httpd_resp_send_chunk(req, (const char *)&hdr, (ssize_t)sizeof(hdr));
 
-    sigcap_telemetry_begin(eff_hz);
     uint32_t seq = 0;
     while (err == ESP_OK) {
         uint16_t dropped = 0;
@@ -735,7 +734,6 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
         err = httpd_resp_send_chunk(req, (const char *)tx_buf, (ssize_t)frame_len);
     }
 
-    sigcap_telemetry_end();
     sigcap_stream_stop(sctx);
     free(tx_buf);
     sigcap_state_unlock();

@@ -38,6 +38,7 @@ This document specifies the device interfaces intended for browser-based web app
 | Command | Description |
 | --- | --- |
 | `api status` | Full device status JSON (chip, fw, flash, PSRAM, power source, temp, Wi-Fi/IP/mDNS, ADC ranges, calibration, last capture ID) |
+| `api telemetry get`, `api telemetry on`, `api telemetry off` | Inspect or persist the [UDP broadcast setting](#5-one-second-udp-telemetry) |
 | `api log <quiet\|info>` | Suppress or restore background `INFO` logs |
 | `api wifi get` | Stored Wi-Fi settings (`ssid`, `has_password`, `autoconnect`, `hostname`, `tx_power_dbm`) and live link status (`ip`, `mdns_name`, `rssi`, `http_url`) |
 | `api wifi scan` | Scan 2.4 GHz networks -> `{"ok":true,"networks":[{"ssid","channel","rssi","auth"},...]}` |
@@ -78,6 +79,8 @@ Every HTTP response — including wildcard `OPTIONS /*` (`204 No Content`) prefl
 | `OPTIONS /*` | — | `204 No Content` with CORS + Private-Network headers |
 | `GET /` | — | JSON endpoint discovery list |
 | `GET /api/status` | — | Same schema as `api status` (includes `stream_stats` breakdown after continuous streaming) |
+| `GET /api/telemetry` | — | Read `enabled`, `port` and `interval_ms` |
+| `POST /api/telemetry` | `{"enabled":true}` or `{"enabled":false}` | Save the broadcast setting to NVS |
 | `GET /api/wifi` | — | Stored Wi-Fi config (never returns password) + live IP/RSSI/mDNS |
 | `GET /api/wifi/scan` | — | Nearby 2.4 GHz AP scan JSON |
 | `POST /api/wifi` | `{"ssid","password","hostname","autoconnect","tx_power_dbm","connect"}` | Saves to NVS and asynchronously reconnects (300 ms delay so HTTP response completes cleanly) |
@@ -139,3 +142,47 @@ const value   = polarity * (signalV / vPerUnit);
 
 ## 4. Note on Wi-Fi TX Power & USB 5 V Rail
 During REV A bring-up on USB power, full-power Wi-Fi TX calibration briefly tripped the ADS8681W `TRP_VDD_L_FLAG` (`AVDD < ~4.55 V`). Firmware defaults Wi-Fi max TX power to **`13 dBm`** (`tx_power_dbm` configurable `8..20 dBm` in NVS/API) and isolates high-rate captures to **Core 1** while Wi-Fi/HTTP run on **Core 0**.
+
+## 5. One-second UDP telemetry
+
+Firmware 0.7.0 adds optional IPv4 broadcast to **255.255.255.255 UDP port 49321**. It defaults to off. Enable it only on a trusted LAN. Anyone on the segment may receive the unencrypted readings and device MAC. The HTTP API has no authentication. The setting survives a restart and applies across Wi-Fi network changes.
+
+Use `api telemetry on` or `api telemetry off` over USB, or send a JSON boolean to the HTTP endpoint. Configure before opening a continuous stream, which occupies the HTTP server and ADC lock. Both `api status` and `GET /api/status` include a `telemetry` object.
+
+```sh
+curl -H 'Content-Type: application/json' -d '{"enabled":true}' http://sigcap-xxxx.local/api/telemetry
+```
+
+Each UDP datagram contains one JSON object. Listen locally with Python 3.
+
+```python
+import json, socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.bind(("", 49321))
+    while True:
+        packet, (ip, _) = sock.recvfrom(1024)
+        row = json.loads(packet)
+        if row.get("device") == "SigCap":
+            print(ip, row["id"], row["seq"], row.get("watts"), row["wh"], row["covered_s"])
+```
+
+### Measurement windows
+
+- In `idle` mode both ADCs convert together at a nominal 4,000 pairs/s. The ADC timer uses the normal bit-bang pins and leaves the last capture buffer intact. Foreground captures and configuration changes take priority and can interrupt metering.
+- In `stream` mode the idle timer stops. The HTTP reader accumulates every outgoing pair on Core 0, splitting chunks at one-second boundaries. Delivery can lag by a chunk. The reader skips metering when the PSRAM ring is over half full. A bounded queue separates acquisition from the UDP sender.
+- A full window contains `rate` sample pairs. Mode changes can produce additional short windows. A valid short window contributes energy in proportion to its duration. Windows flagged invalid contribute neither energy nor measured time. Interruptions, including stream transitions, can leave uncovered time.
+- Use `delta_wh` for the signed energy of a valid window. Sum it once per unique window. For two packets from the same device and boot, **average watts = 3600 × change in wh / change in covered_s** when the denominator is positive. This also works across lost network packets. Compare measured time with elapsed time to detect gaps. Values reset on reboot. Totals include only windows processed by the sender, including those processed while Wi-Fi is disconnected.
+
+| Fields | Meaning |
+| --- | --- |
+| `device`, `id`, `fw` | SigCap, 12 hexadecimal MAC digits, firmware version |
+| `seq`, `uptime`, `rssi` | Window sequence, seconds since boot at window close, station signal in dBm (0 in AP mode) |
+| `mode`, `rate`, `samples`, `duration_us` | Source, pairs/s, pairs accumulated, nominal duration of those pairs |
+| `valid`, `complete`, `calibrated` | Usable window, valid full second, saved calibration in use (otherwise nominal) |
+| `drops`, `skipped` | Acquisition drops reported by the stream and skipped telemetry pairs or idle ticks |
+| `wh`, `covered_s` | Cumulative signed watt-hours and corresponding seconds of valid measurements |
+| `vrms`, `irms`, `v_dc`, `i_dc` | Total RMS and mean voltage (V) and current (A) |
+| `watts`, `va`, `pf` | Mean of simultaneous V × I, product of RMS values, signed real/apparent power ratio (0 for zero VA) |
+| `hz`, `delta_wh` | Voltage frequency from rising crossings (0 if fewer than two), signed watt-hours in this window |
+
+Invalid windows omit the RMS, DC, power, frequency and incremental energy fields. UDP delivery is best effort. A gap in `seq` may indicate local queue pressure or a missed datagram. A falling uptime suggests a restart. Keep totals separate for each device and boot.
