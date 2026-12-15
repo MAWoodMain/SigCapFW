@@ -145,7 +145,7 @@ During REV A bring-up on USB power, full-power Wi-Fi TX calibration briefly trip
 
 ## 5. One-second UDP telemetry
 
-Firmware 0.7.0 adds optional IPv4 broadcast to **255.255.255.255 UDP port 49321**. It defaults to off. Enable it only on a trusted LAN. Anyone on the segment may receive the unencrypted readings and device MAC. The HTTP API has no authentication. The setting survives a restart and applies across Wi-Fi network changes.
+Firmware 0.7.0 adds optional IPv4 broadcast to **255.255.255.255 UDP port 49321**. **Broadcast is on by default** for new devices and upgrades without a saved preference. A saved off setting stays off after upgrades. Use `api telemetry off` over USB before joining an untrusted LAN. Anyone on the segment may receive the unencrypted readings and device MAC. The HTTP API has no authentication. The setting survives a restart and applies across Wi-Fi network changes.
 
 Use `api telemetry on` or `api telemetry off` over USB, or send a JSON boolean to the HTTP endpoint. Configure before opening a continuous stream, which occupies the HTTP server and ADC lock. Both `api status` and `GET /api/status` include a `telemetry` object.
 

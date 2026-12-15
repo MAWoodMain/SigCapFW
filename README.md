@@ -8,7 +8,7 @@ All flashing, diagnostics, Wi-Fi provisioning, and capture run over **native USB
 - **Companion Web App (`SigCapSW`)**: [https://mawoodmain.github.io/SigCapSW/](https://mawoodmain.github.io/SigCapSW/)
 - **Headless CLI & Python SDK (`SigCapCLI`)**: [https://github.com/MAWoodMain/SigCapCLI](https://github.com/MAWoodMain/SigCapCLI)
 - **End-to-End Sampling & Data Pipeline (ADC → Wi-Fi / USB, Timing Diagrams & Benchmarks)**: [docs/SAMPLING.md](docs/SAMPLING.md)
-- [Optional 1 Hz UDP telemetry](docs/API.md#5-one-second-udp-telemetry) reports power and energy from the preceding second when idle or streaming. Use `api telemetry on` on a trusted LAN. It defaults to off.
+- [1 Hz UDP telemetry](docs/API.md#5-one-second-udp-telemetry) reports power and energy from the preceding second when idle or streaming. Broadcast is enabled by default on Wi-Fi. Use `api telemetry off` to disable it before joining an untrusted network.
 - Full USB (WebSerial) & Wi-Fi (HTTP/Binary) protocol spec: [docs/API.md](docs/API.md)
 - Hardware bring-up observations: [docs/BRINGUP-LOG.md](docs/BRINGUP-LOG.md)
 

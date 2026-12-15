@@ -254,10 +254,15 @@ esp_err_t sigcap_telemetry_init(void)
     }
     nvs_handle_t h;
     uint8_t on = 0;
-    if (nvs_open("telemetry", NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u8(h, "enabled", &on);
+    err = nvs_open("telemetry", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_u8(h, "enabled", &on);
         nvs_close(h);
     }
+    // Default on only for an absent preference. Never override a saved
+    // opt-out, including when the flash cannot be read.
+    if (err == ESP_ERR_NVS_NOT_FOUND) on = 1;
+    else if (err != ESP_OK) return err;
     if (on == 1) {
         begin_window(IDLE_RATE, false);
         atomic_store(&enabled, true);
