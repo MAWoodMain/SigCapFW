@@ -183,6 +183,6 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 | `wh`, `covered_s` | Cumulative signed watt-hours and corresponding seconds of valid measurements |
 | `vrms`, `irms`, `v_dc`, `i_dc` | Total RMS and mean voltage (V) and current (A) |
 | `watts`, `va`, `pf` | Mean of simultaneous V × I, product of RMS values, signed real/apparent power ratio (0 for zero VA) |
-| `hz`, `delta_wh` | Voltage frequency from rising crossings (0 if fewer than two), signed watt-hours in this window |
+| `hz`, `delta_wh` | Voltage frequency from rising crossings (0 below 5 V AC RMS or with fewer than two crossings), signed watt-hours in this window |
 
 Invalid windows omit the RMS, DC, power, frequency and incremental energy fields. UDP delivery is best effort. A gap in `seq` may indicate local queue pressure or a missed datagram. A falling uptime suggests a restart. Keep totals separate for each device and boot.

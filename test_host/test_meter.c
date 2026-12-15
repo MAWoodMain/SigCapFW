@@ -16,6 +16,8 @@ int main(void)
     sigcap_reading_t r = sigcap_meter_read(&m, 4000, 32770, 32760, -0.5, 1);
     assert(r.irms == 5 && r.vrms == 200 && r.watts == -1000);
     assert(r.va == 1000 && r.pf == -1 && r.hz == 50 && r.v_dc == 0);
+    r = sigcap_meter_read(&m, 4000, 32770, 32760, -0.5, 0.01);
+    assert(r.vrms == 2 && r.hz == 0);
     m = (sigcap_meter_t){0};
     p[0] = (sigcap_sample_pair_t){0, 65535};
     for (int j = 0; j < 320000; ++j) sigcap_meter_add(&m, p, 1, 32768);

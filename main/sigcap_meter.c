@@ -40,6 +40,10 @@ sigcap_reading_t sigcap_meter_read(const sigcap_meter_t *m, double rate,
     r.watts = (m->iv / n - iz * v - vz * i + iz * vz) * i_scale * v_scale;
     r.va = r.irms * r.vrms;
     if (r.va > 0) r.pf = fmax(-1, fmin(1, r.watts / r.va));
-    if (m->crossings > 1) r.hz = rate * (m->crossings - 1) / (m->last - m->first);
+    // Reject noise crossings with the mains input disconnected.
+    double ac_v_squared = fmax(0, m->vv / n - v * v) * v_scale * v_scale;
+    if (ac_v_squared >= 5.0 * 5.0 && m->crossings > 1) {
+        r.hz = rate * (m->crossings - 1) / (m->last - m->first);
+    }
     return r;
 }
