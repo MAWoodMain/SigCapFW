@@ -626,6 +626,7 @@ static esp_err_t handle_capture_stream(httpd_req_t *req)
 static esp_err_t handle_stream_continuous(httpd_req_t *req)
 {
     uint32_t rate_hz = 20000;
+    bool exact_gaps = false;
     uint32_t chunk   = 1000;
     uint32_t sclk_hz = 26666667;
     uint32_t osr     = 0; /* 0 = auto maximum safe oversampling */
@@ -633,6 +634,7 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
     char q[160] = {0};
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
         char val[32];
+        exact_gaps = httpd_query_key_value(q, "gap_format", val, sizeof(val)) == ESP_OK && strcmp(val, "3") == 0;
         if (httpd_query_key_value(q, "rate_hz", val, sizeof(val)) == ESP_OK) {
             rate_hz = (uint32_t)strtoul(val, NULL, 10);
         }
@@ -683,7 +685,7 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
     memset(&hdr, 0, sizeof(hdr));
     hdr.magic             = SIGCAP_BIN_MAGIC;
     hdr.header_bytes      = (uint16_t)sizeof(hdr);
-    hdr.format_version    = SIGCAP_STREAM_VERSION;
+    hdr.format_version    = exact_gaps ? SIGCAP_STREAM_GAPS_VERSION : SIGCAP_STREAM_VERSION;
     hdr.sample_count      = 0u;
     hdr.requested_rate_hz = rate_hz;
     hdr.achieved_rate_hz  = eff_hz;
@@ -714,7 +716,7 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
 
     uint32_t seq = 0;
     while (err == ESP_OK) {
-        uint16_t dropped = 0;
+        uint32_t dropped = 0;
         uint32_t ach_hz = eff_hz;
         sigcap_sample_pair_t *pairs_dst = (sigcap_sample_pair_t *)(tx_buf + sizeof(sigcap_stream_chunk_hdr_t));
         uint32_t got = sigcap_stream_read(sctx, pairs_dst, chunk, 2000, &dropped, &ach_hz);
@@ -726,8 +728,8 @@ static esp_err_t handle_stream_continuous(httpd_req_t *req)
             .magic        = SIGCAP_CHUNK_MAGIC,
             .seq          = ++seq,
             .sample_count = (uint16_t)got,
-            .dropped      = dropped,
-            .achieved_hz  = ach_hz,
+            .dropped      = dropped > UINT16_MAX ? UINT16_MAX : (uint16_t)dropped,
+            .achieved_hz  = exact_gaps ? dropped : ach_hz,
         };
         memcpy(tx_buf, &chdr, sizeof(chdr));
         size_t frame_len = sizeof(chdr) + (size_t)got * sizeof(sigcap_sample_pair_t);

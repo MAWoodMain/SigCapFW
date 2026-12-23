@@ -1,5 +1,6 @@
 #include "sigcap_telemetry.h"
 #include "sigcap_stream.h"
+#include "sigcap_gaps.h"
 #include "sigcap_board.h"
 #include "sigcap_capture.h"
 
@@ -34,6 +35,8 @@ static const char *TAG = "sigcap_stream";
  *     - High-priority Core-0 drainer moves Stage-1 Internal-SRAM -> Stage-2 1 MiB PSRAM ring.
  *     - HTTP handler reads contiguous chunks from Stage-2 PSRAM ring and streams over TCP.
  */
+#define SRAM_GAPS 1024u
+#define PSRAM_GAPS 8192u
 #define SRAM_RING_CAP    16384u
 #define SRAM_RING_MASK   (SRAM_RING_CAP - 1u)
 #define STREAM_MAX_RATE_HZ 320000u
@@ -81,7 +84,8 @@ struct sigcap_stream_ctx {
     atomic_uint_least32_t drop_rvs;
     atomic_uint_least32_t drop_sram;
     atomic_uint_least32_t drop_psram;
-    atomic_uint_least32_t drop_total;
+    sigcap_gaps_t sram_gaps;
+    sigcap_gaps_t psram_gaps;
     atomic_bool           stop_req;
     atomic_bool           failed;
 
@@ -93,7 +97,6 @@ struct sigcap_stream_ctx {
     SemaphoreHandle_t c0_done_sem;
     esp_err_t         init_err;
 
-    uint32_t last_drop_reported;
     int64_t  last_read_us;
 };
 
@@ -133,6 +136,7 @@ static void IRAM_ATTR stream_core1_poll_loop(sigcap_stream_ctx_t *ctx)
     bool has_prev = false;
     uint32_t max_isr_cyc = 0;
     uint32_t max_dt_cyc = 0;
+    uint32_t pending = 0;
     uint32_t produced = 0;
     uint32_t sram_peak = 0;
 
@@ -151,7 +155,7 @@ static void IRAM_ATTR stream_core1_poll_loop(sigcap_stream_ctx_t *ctx)
         if (late_cyc >= period_cyc) {
             uint32_t missed = late_cyc / period_cyc;
             atomic_fetch_add_explicit(&ctx->drop_late, missed, memory_order_relaxed);
-            atomic_fetch_add_explicit(&ctx->drop_total, missed, memory_order_relaxed);
+            pending = gaps_add(pending, missed);
             next_cyc += missed * period_cyc;
         }
         next_cyc += period_cyc;
@@ -178,7 +182,7 @@ static void IRAM_ATTR stream_core1_poll_loop(sigcap_stream_ctx_t *ctx)
             while ((GPIO.in & rvs_mask) != rvs_mask) {
                 if ((uint32_t)(esp_cpu_get_cycle_count() - t_rvs) > rvs_timeout_cyc) {
                     atomic_fetch_add_explicit(&ctx->drop_rvs, 1u, memory_order_relaxed);
-                    atomic_fetch_add_explicit(&ctx->drop_total, 1u, memory_order_relaxed);
+                    pending = gaps_add(pending, 1u);
                     rvs_err = true;
                     break;
                 }
@@ -211,7 +215,8 @@ static void IRAM_ATTR stream_core1_poll_loop(sigcap_stream_ctx_t *ctx)
         uint32_t wr = atomic_load_explicit(&ctx->sram_wr, memory_order_relaxed);
         uint32_t rd = atomic_load_explicit(&ctx->sram_rd, memory_order_acquire);
         uint32_t used = wr - rd;
-        if (used < SRAM_RING_CAP) {
+        if (used < SRAM_RING_CAP && (pending == 0 || gaps_publish(&ctx->sram_gaps, wr, pending))) {
+            pending = 0;
             sram_ring[wr & SRAM_RING_MASK].current_code = ci;
             sram_ring[wr & SRAM_RING_MASK].voltage_code = cv;
             atomic_store_explicit(&ctx->sram_wr, wr + 1u, memory_order_release);
@@ -219,7 +224,7 @@ static void IRAM_ATTR stream_core1_poll_loop(sigcap_stream_ctx_t *ctx)
             if (used + 1u > sram_peak) sram_peak = used + 1u;
         } else {
             atomic_fetch_add_explicit(&ctx->drop_sram, 1u, memory_order_relaxed);
-            atomic_fetch_add_explicit(&ctx->drop_total, 1u, memory_order_relaxed);
+            pending = gaps_add(pending, 1u);
         }
 
         uint32_t work_cyc = esp_cpu_get_cycle_count() - now;
@@ -315,6 +320,7 @@ static void stream_core0_drain_task(void *arg)
 {
     sigcap_stream_ctx_t *ctx = (sigcap_stream_ctx_t *)arg;
 
+    uint32_t pending = 0;
     while (!atomic_load_explicit(&ctx->stop_req, memory_order_relaxed)) {
         vTaskDelay(pdMS_TO_TICKS(2));
 
@@ -328,11 +334,10 @@ static void stream_core0_drain_task(void *arg)
         uint32_t p_used = p_wr - p_rd;
         uint32_t p_free = ctx->psram_cap - p_used;
 
-        uint32_t to_copy = (avail <= p_free) ? avail : p_free;
-        if (avail > p_free) {
-            uint32_t d = avail - p_free;
+        const uint32_t to_copy = gaps_transfer(&ctx->sram_gaps, s_rd, avail, &ctx->psram_gaps, p_wr, p_free, &pending);
+        if (avail > to_copy) {
+            uint32_t d = avail - to_copy;
             atomic_fetch_add_explicit(&ctx->drop_psram, d, memory_order_relaxed);
-            atomic_fetch_add_explicit(&ctx->drop_total, d, memory_order_relaxed);
         }
 
         uint32_t copied = 0;
@@ -361,6 +366,8 @@ static void stream_core0_drain_task(void *arg)
 static void free_stream_ctx(sigcap_stream_ctx_t *ctx)
 {
     if (!ctx) return;
+    free(ctx->sram_gaps.entries);
+    free(ctx->psram_gaps.entries);
     if (ctx->sram_ring)   free(ctx->sram_ring);
     if (ctx->ready_sem)   vSemaphoreDelete(ctx->ready_sem);
     if (ctx->stop_sem)    vSemaphoreDelete(ctx->stop_sem);
@@ -424,11 +431,13 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
 
     ctx->sram_ring   = heap_caps_malloc(SRAM_RING_CAP * sizeof(sigcap_sample_pair_t),
                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    gaps_init(&ctx->sram_gaps, heap_caps_malloc(SRAM_GAPS * sizeof(sigcap_gap_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), SRAM_GAPS);
+    gaps_init(&ctx->psram_gaps, heap_caps_malloc(PSRAM_GAPS * sizeof(sigcap_gap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT), PSRAM_GAPS);
     ctx->ready_sem   = xSemaphoreCreateBinary();
     ctx->stop_sem    = xSemaphoreCreateBinary();
     ctx->c1_done_sem = xSemaphoreCreateBinary();
     ctx->c0_done_sem = xSemaphoreCreateBinary();
-    if (!ctx->sram_ring || !ctx->ready_sem || !ctx->stop_sem || !ctx->c1_done_sem || !ctx->c0_done_sem) {
+    if (!ctx->sram_gaps.entries || !ctx->psram_gaps.entries || !ctx->sram_ring || !ctx->ready_sem || !ctx->stop_sem || !ctx->c1_done_sem || !ctx->c0_done_sem) {
         free_stream_ctx(ctx);
         return ESP_ERR_NO_MEM;
     }
@@ -468,7 +477,6 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
     atomic_init(&ctx->drop_rvs, 0u);
     atomic_init(&ctx->drop_sram, 0u);
     atomic_init(&ctx->drop_psram, 0u);
-    atomic_init(&ctx->drop_total, 0u);
     atomic_init(&ctx->stop_req, false);
     atomic_init(&ctx->failed, false);
 
@@ -517,7 +525,7 @@ uint32_t sigcap_stream_read(sigcap_stream_ctx_t *ctx,
                             sigcap_sample_pair_t *dst,
                             uint32_t want_pairs,
                             uint32_t timeout_ms,
-                            uint16_t *out_dropped,
+                            uint32_t *out_dropped,
                             uint32_t *out_achieved_hz)
 {
     if (!ctx || !dst || want_pairs == 0) return 0;
@@ -529,6 +537,8 @@ uint32_t sigcap_stream_read(sigcap_stream_ctx_t *ctx,
         uint32_t wr = atomic_load_explicit(&ctx->psram_wr, memory_order_acquire);
         uint32_t avail = wr - rd;
         if (avail >= want_pairs) {
+            uint32_t delta_drops = 0;
+            want_pairs = gaps_span(&ctx->psram_gaps, rd, want_pairs, &delta_drops);
             uint32_t idx = rd & ctx->psram_mask;
             uint32_t first = ctx->psram_cap - idx;
             if (first >= want_pairs) {
@@ -539,12 +549,9 @@ uint32_t sigcap_stream_read(sigcap_stream_ctx_t *ctx,
             }
             atomic_store_explicit(&ctx->psram_rd, rd + want_pairs, memory_order_release);
 
-            uint32_t cur_drops = atomic_load_explicit(&ctx->drop_total, memory_order_relaxed);
-            uint32_t delta_drops = cur_drops - ctx->last_drop_reported;
-            ctx->last_drop_reported = cur_drops;
             sigcap_telemetry_feed(dst, want_pairs, delta_drops, avail > ctx->psram_cap / 2);
             if (out_dropped) {
-                *out_dropped = (delta_drops > 65535u) ? 65535u : (uint16_t)delta_drops;
+                *out_dropped = delta_drops;
             }
 
             int64_t now_us = esp_timer_get_time();

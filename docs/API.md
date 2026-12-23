@@ -186,3 +186,32 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 | `hz`, `delta_wh` | Voltage frequency from rising crossings (0 below 5 V AC RMS or with fewer than two crossings), signed watt-hours in this window |
 
 Invalid windows omit the RMS, DC, power, frequency and incremental energy fields. UDP delivery is best effort. A gap in `seq` may indicate local queue pressure or a missed datagram. A falling uptime suggests a restart. Keep totals separate for each device and boot.
+
+### Continuous stream gap positions (0.7.2)
+
+Request `GET /api/stream/continuous?rate_hz=20000&chunk=800&gap_format=3`.
+Check the CRC-protected SGCP version at offset 6. Older devices ignore the
+query and return v2, whose drop reports cannot reliably locate a loss.
+
+Version 3 keeps the 68-byte prologue and 16-byte little-endian SCHK header.
+Each payload contains one contiguous run. Read the actual pair count even
+when shorter than the requested maximum. Zero-based sample positions advance
+by retained counts only. A loss belongs immediately before the first pair
+of the frame that reports it. No placeholder samples are inserted.
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0 | u32 | SCHK magic |
+| 4 | u32 | Frame sequence starting at 1 |
+| 8 | u16 | Payload pair count |
+| 10 | u16 | Missing pairs, capped at 65535 |
+| 12 | u32 | Full missing pair count, capped at UINT32_MAX. Use the prologue for sample rate. |
+
+Without negotiation v2 keeps the delivery rate at offset 12 and the capped
+count at offset 10. Both modes split at boundaries on this firmware.
+Terminal losses without a subsequent retained pair cannot be marked in a
+payload. Device statistics include losses even when those frames never arrive.
+
+The two sparse boundary queues use 8 KiB internal RAM and 64 KiB PSRAM.
+If a queue fills, the producer counts further rejected pairs and carries
+the loss forward until it can publish a boundary safely.

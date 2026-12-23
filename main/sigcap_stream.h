@@ -41,13 +41,20 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
  * @brief Blocking read of up to `want_pairs` contiguous pairs from the ring buffer.
  *
  * Waits up to `timeout_ms` for `want_pairs` to accumulate. Returns number of pairs copied
- * (0 on timeout or stream error).
+ * (0 on timeout or stream error). A short read ends immediately before a gap.
+ * @param ctx Active stream, single reader only.
+ * @param dst Output storage for want_pairs pairs.
+ * @param want_pairs Maximum frame length, in pairs.
+ * @param timeout_ms Maximum wait in milliseconds.
+ * @param out_dropped Optional count of missing pairs immediately before dst[0].
+ * @param out_achieved_hz Optional delivery rate in pairs per second.
+ * @return Number of contiguous pairs copied.
  */
 uint32_t sigcap_stream_read(sigcap_stream_ctx_t *ctx,
                             sigcap_sample_pair_t *dst,
                             uint32_t want_pairs,
                             uint32_t timeout_ms,
-                            uint16_t *out_dropped,
+                            uint32_t *out_dropped,
                             uint32_t *out_achieved_hz);
 
 /**
