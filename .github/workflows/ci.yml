@@ -73,7 +73,7 @@ jobs:
       - name: Upload firmware build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: sigcap-fw-esp32s3-${{ github.ref_name }}
+          name: sigcap-fw-esp32s3-${{ github.sha }}
           path: dist/
           if-no-files-found: error
 
@@ -99,7 +99,7 @@ jobs:
       - name: Download built firmware artifacts
         uses: actions/download-artifact@v4
         with:
-          name: sigcap-fw-esp32s3-${{ github.ref_name }}
+          name: sigcap-fw-esp32s3-${{ github.sha }}
           path: _site/firmware
 
       - name: Assemble GitHub Pages Web Flasher & ESP Web Tools manifest
