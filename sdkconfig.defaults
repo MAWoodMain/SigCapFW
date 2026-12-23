@@ -36,6 +36,10 @@ CONFIG_ESP_INT_WDT_CHECK_CPU1=n
 # Main task stack generous for CLI and test routines
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
+# The Wi-Fi got-IP callback logs and starts mDNS and HTTP on sys_evt.
+# ESP-IDF's 2304-byte default overflowed during reconnect with INFO logging.
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=8192
+
 # Power management / sleep disabled for initial bring-up
 CONFIG_PM_ENABLE=n
 
