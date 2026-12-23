@@ -137,13 +137,11 @@ void sigcap_telemetry_feed(const sigcap_sample_pair_t *pairs, uint32_t count,
                            uint32_t drops, bool pressure)
 {
     if (!sigcap_telemetry_enabled()) return;
-    bool gap = drops != 0;
     while (count) {
         uint32_t n = active.rate - active.meter.count - active.skipped;
         if (n > count) n = count;
-        // One chunk can straddle a boundary. Count a loss only once but
-        // mark both windows suspect because the loss position is unknown.
-        active.incomplete |= gap;
+        /* The loss precedes the first pair only, even across a window boundary. */
+        active.incomplete |= drops != 0;
         active.drops += drops;
         drops = 0;
         if (pressure) active.skipped += n;
