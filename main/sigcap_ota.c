@@ -22,6 +22,7 @@
 #include "nvs.h"
 #include "sigcap_board.h"
 #include "sigcap_state.h"
+#include "sigcap_version.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -297,7 +298,8 @@ static bool stage(httpd_req_t *req, const esp_partition_t *target, const char *d
     }
     esp_app_desc_t desc;
     if (esp_ota_get_partition_description(target, &desc) != ESP_OK ||
-        strncmp(desc.project_name, "sigcap", sizeof(desc.project_name)) != 0)
+        strncmp(desc.project_name, "sigcap", sizeof(desc.project_name)) != 0 || !memchr(desc.version, 0, sizeof(desc.version)) ||
+        !sigcap_version_newer(desc.version, SIGCAP_FW_VERSION))
     {
         return false;
     }

@@ -58,14 +58,15 @@ jobs:
           mkdir -p dist
           cp build/bootloader/bootloader.bin dist/
           cp build/partition_table/partition-table.bin dist/
-          cp build/sigcap.bin dist/
+          cp build/sigcap.bin build/ota_data_initial.bin dist/
           cp build/flasher_args.json dist/
           esptool.py --chip esp32s3 merge_bin \
             -o dist/sigcap-esp32s3-merged.bin \
             --flash_mode dio --flash_freq 80m --flash_size 4MB \
             0x0 build/bootloader/bootloader.bin \
             0x8000 build/partition_table/partition-table.bin \
-            0x10000 build/sigcap.bin
+            0x10000 build/sigcap.bin \
+            0x3fe000 build/ota_data_initial.bin
           (cd dist && sha256sum * > SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt
@@ -135,6 +136,7 @@ jobs:
                           {"path": "firmware/bootloader.bin", "offset": 0},
                           {"path": "firmware/partition-table.bin", "offset": 32768},
                           {"path": "firmware/sigcap.bin", "offset": 65536},
+                          {"path": "firmware/ota_data_initial.bin", "offset": 4186112},
                       ],
                   }
               ],
@@ -145,7 +147,7 @@ jobs:
 
           fw_dir = pathlib.Path("_site/firmware")
           files_info = {}
-          for fname in ["bootloader.bin", "partition-table.bin", "sigcap.bin", "sigcap-esp32s3-merged.bin"]:
+          for fname in ["bootloader.bin", "partition-table.bin", "sigcap.bin", "ota_data_initial.bin", "sigcap-esp32s3-merged.bin"]:
               fp = fw_dir / fname
               if fp.exists():
                   data = fp.read_bytes()

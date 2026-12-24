@@ -672,7 +672,7 @@
         </div>
 
         <div class="callout info">
-          <strong>NVS Preservation:</strong> Standard updates flash <code>0x0000</code> (bootloader), <code>0x8000</code> (partition table), and <code>0x10000</code> (app) while leaving <code>0x9000</code> (NVS Wi-Fi credentials &amp; ADC calibration) untouched. Select <em>Erase device</em> in the flash dialog only if you want a clean factory wipe.
+          <strong>NVS Preservation:</strong> Standard updates flash <code>0x0000</code> (bootloader), <code>0x8000</code> (partition table), <code>0x10000</code> (first app) and <code>0x3fe000</code> (reset OTA selection) while leaving <code>0x9000</code> (NVS Wi-Fi credentials &amp; ADC calibration) untouched. Select <em>Erase device</em> in the flash dialog only if you want a clean factory wipe.
         </div>
       </div>
     </section>
@@ -824,6 +824,13 @@
               <td class="hash" id="sha-app">—</td>
             </tr>
             <tr>
+              <td><code>0x3fe000</code></td>
+              <td><a href="./firmware/ota_data_initial.bin" download>ota_data_initial.bin</a></td>
+              <td>Reset boot selection to the first slot</td>
+              <td id="sz-otadata">—</td>
+              <td class="hash" id="sha-otadata">—</td>
+            </tr>
+            <tr>
               <td><code>0x0000</code></td>
               <td><a href="./firmware/sigcap-esp32s3-merged.bin" download>sigcap-esp32s3-merged.bin</a></td>
               <td>Full merged factory image (<code>esptool.py</code> CLI)</td>
@@ -890,6 +897,7 @@
           ['bootloader.bin', 'bootloader'],
           ['partition-table.bin', 'partition'],
           ['sigcap.bin', 'app'],
+          ['ota_data_initial.bin', 'otadata'],
           ['sigcap-esp32s3-merged.bin', 'merged'],
         ];
         for (const [fname, id] of map) {
