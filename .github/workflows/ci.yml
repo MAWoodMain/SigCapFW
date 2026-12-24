@@ -182,3 +182,43 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  publish-version:
+    name: Publish an explicitly requested firmware version
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release SigCapFW v')
+    needs: [host-tests, build-esp32s3, deploy-pages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: sigcap-fw-esp32s3-${{ github.sha }}
+          path: dist
+      - name: Check release request, board version and artifact integrity
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk '$2 == "SIGCAP_FW_VERSION" {gsub(/"/, "", $3); print $3}' main/sigcap_board.h)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(git log -1 --format=%s)" == "Release SigCapFW v$version" ]]
+          test -s "docs/releases/v$version.md"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - name: Tag the tested commit and publish the same images as Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --silent; then
+            echo "Refusing to reuse an existing release tag"
+            exit 1
+          fi
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" \
+            --title "SigCap REV A $TAG" --notes-file "docs/releases/$TAG.md"
