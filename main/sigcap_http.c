@@ -1,3 +1,4 @@
+#include "sigcap_ota.h"
 #include "sigcap_telemetry.h"
 #include "sigcap_http.h"
 #include "sigcap_board.h"
@@ -844,8 +845,8 @@ esp_err_t sigcap_http_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port       = 80;
     cfg.core_id           = 0; /* Keep HTTP/LwIP strictly on Core 0 so Core 1 is dedicated to ADC ISR */
-    cfg.stack_size        = 8192;
-    cfg.max_uri_handlers  = 24;
+    cfg.stack_size        = 12288;
+    cfg.max_uri_handlers  = 28;
     cfg.max_resp_headers  = 16;
     cfg.send_wait_timeout = 3;
     cfg.recv_wait_timeout = 5;
@@ -859,6 +860,9 @@ esp_err_t sigcap_http_start(void)
     }
 
     const httpd_uri_t uris[] = {
+        {.uri = "/api/ota",          .method = HTTP_GET,  .handler = sigcap_ota_status},
+        {.uri = "/api/ota",          .method = HTTP_POST, .handler = sigcap_ota_upload},
+        {.uri = "/api/ota/confirm",  .method = HTTP_POST, .handler = sigcap_ota_confirm},
         {.uri = "/*",                  .method = HTTP_OPTIONS, .handler = handle_options},
         {.uri = "/",                   .method = HTTP_GET,     .handler = handle_root},
         {.uri = "/api/telemetry",      .method = HTTP_GET,     .handler = handle_telemetry},
