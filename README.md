@@ -80,3 +80,7 @@ api wifi b64 eyJzc2lkIjoiTXlOZXR3b3JrIiwicGFzc3dvcmQiOiJzZWNyZXQiLCJhdXRvY29ubmV
 ```
 
 See [docs/API.md](docs/API.md) for the complete WebSerial and HTTP endpoint & binary header reference.
+
+## Publishing a firmware release
+
+The existing version-tag build remains available. Alternatively, add release notes under `docs/releases/vX.Y.Z.md` and set the merge commit title on main to exactly `Release SigCapFW vX.Y.Z`. The version must match `SIGCAP_FW_VERSION`. This opt-in job publishes the images deployed to Pages after tests, build, deployment and checksum verification. It refuses to reuse a tag or publish a superseded commit.

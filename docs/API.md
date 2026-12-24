@@ -215,3 +215,9 @@ payload. Device statistics include losses even when those frames never arrive.
 The two sparse boundary queues use 8 KiB internal RAM and 64 KiB PSRAM.
 If a queue fills, the producer counts further rejected pairs and carries
 the loss forward until it can publish a boundary safely.
+
+### Recovery and diagnostics (0.7.3)
+
+- USB `api status` and HTTP `GET /api/status` add `largest_internal_bytes`, `min_internal_bytes` (low water mark for byte-addressable internal RAM) and `task_count`. Compare snapshots in the same operating mode after the client disconnects. Startup errors log the failing stage and memory state over USB.
+- A stream stops its workers before freeing their buffers. If a worker fails to acknowledge shutdown within two seconds, or a stuck SPI transaction prevents safe teardown, the instrument logs a fault and restarts with the ADC still reserved. A restart interrupts recording and resets volatile counters. Clients must start a new timeline after any disconnect. No wire format changes.
+- A station that loses its connection retries after 1, 2, 4, 8, 16, 32 and then 60 seconds between attempts. Provisioning can still time out while unattended retries continue. Receiving an address clears the delay. Stopping Wi-Fi or switching to AP mode cancels pending retries. The most recent disconnect reason remains visible after automatic recovery.

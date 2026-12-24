@@ -1,26 +1,28 @@
-#include "sigcap_telemetry.h"
 #include "sigcap_stream.h"
-#include "sigcap_gaps.h"
-#include "sigcap_board.h"
-#include "sigcap_capture.h"
-
-#include <stdatomic.h>
-#include <stdlib.h>
-#include <string.h>
 
 #include "driver/spi_master.h"
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hal/spi_ll.h"
+#include "sigcap_board.h"
+#include "sigcap_capture.h"
+#include "sigcap_gaps.h"
+#include "sigcap_recovery.h"
+#include "sigcap_telemetry.h"
 #include "soc/gpio_struct.h"
 #include "soc/spi_struct.h"
 #include "xtensa/xtruntime.h"
+
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
 
 static const char *TAG = "sigcap_stream";
 
@@ -92,7 +94,7 @@ struct sigcap_stream_ctx {
     TaskHandle_t      c1_task;
     TaskHandle_t      c0_drain_task;
     SemaphoreHandle_t ready_sem;
-    SemaphoreHandle_t stop_sem;
+    bool spi_stuck;
     SemaphoreHandle_t c1_done_sem;
     SemaphoreHandle_t c0_done_sem;
     esp_err_t         init_err;
@@ -196,7 +198,17 @@ static void IRAM_ATTR stream_core1_poll_loop(sigcap_stream_ctx_t *ctx)
             hw_v->dma_int_clr.trans_done = 1;
             spi_ll_user_start(hw_i);
             spi_ll_user_start(hw_v);
-            while (!spi_ll_usr_is_done(hw_i) || !spi_ll_usr_is_done(hw_v)) {}
+            while (!spi_ll_usr_is_done(hw_i) || !spi_ll_usr_is_done(hw_v))
+            {
+                /* Core 1 masks its tick here. Use the cycle counter even if neither SPI unit responds. */
+                if (esp_cpu_get_cycle_count() - c_cs_low > CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * 100u)
+                {
+                    GPIO.out_w1ts = cs_mask;
+                    ctx->spi_stuck = true;
+                    atomic_store_explicit(&ctx->failed, true, memory_order_release);
+                    goto done;
+                }
+            }
 
             uint32_t wi = hw_i->data_buf[0];
             uint32_t wv = hw_v->data_buf[0];
@@ -239,75 +251,125 @@ done:
     ctx->sram_peak = sram_peak;
 }
 
-/*
- * Core-1 owner task: configures SPI on Core 1, temporarily detaches Core-1 IDLE from TWDT,
- * runs the IRAM ccount-paced sampling loop until stop_req, then restores SPI & TWDT cleanly.
- */
+static void report_failure(const char *stage, esp_err_t error)
+{
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    ESP_LOGE(TAG, "%s failed (%s), internal=%u largest=%u tasks=%u", stage, esp_err_to_name(error),
+             (unsigned)heap_caps_get_free_size(caps), (unsigned)heap_caps_get_largest_free_block(caps),
+             (unsigned)uxTaskGetNumberOfTasks());
+}
+
+/* Keep the ADC lock and the entire context until reset. Another owner could race an in-flight transfer. */
+static void restart_stream_fault(const char *stage)
+{
+    report_failure(stage, ESP_ERR_TIMEOUT);
+    esp_restart();
+}
+
+/* IDF 5.5.6 requires portMAX_DELAY for acquire and polling_start. The caller on core 0
+ * supervises readiness and shutdown independently. Always finish a started transaction. */
+static esp_err_t prime_pair(sigcap_stream_ctx_t *ctx)
+{
+    spi_transaction_t ti = {.flags = SPI_TRANS_MODE_DIO | SPI_TRANS_USE_RXDATA, .rxlength = 16};
+    spi_transaction_t tv = ti;
+    const uint32_t t0 = esp_cpu_get_cycle_count();
+    while ((GPIO.in & ctx->rvs_mask) != ctx->rvs_mask)
+    {
+        if (esp_cpu_get_cycle_count() - t0 > ctx->rvs_timeout_cycles)
+        {
+            return ESP_ERR_TIMEOUT;
+        }
+    }
+    GPIO.out_w1tc = ctx->cs_mask;
+    const esp_err_t current = spi_device_polling_start(ctx->adc_i->spi_dev, &ti, portMAX_DELAY);
+    const esp_err_t voltage = current == ESP_OK ? spi_device_polling_start(ctx->adc_v->spi_dev, &tv, portMAX_DELAY) : current;
+    if (current == ESP_OK && spi_device_polling_end(ctx->adc_i->spi_dev, pdMS_TO_TICKS(100)) != ESP_OK)
+    {
+        restart_stream_fault("prime current");
+    }
+    if (voltage == ESP_OK && spi_device_polling_end(ctx->adc_v->spi_dev, pdMS_TO_TICKS(100)) != ESP_OK)
+    {
+        restart_stream_fault("prime voltage");
+    }
+    const uint32_t t_acq = esp_cpu_get_cycle_count();
+    while (esp_cpu_get_cycle_count() - t_acq < ctx->acq_min_cycles)
+    {
+        /* Hold CS until the ADC acquisition time has elapsed. */
+    }
+    GPIO.out_w1ts = ctx->cs_mask;
+    return voltage;
+}
+
+static esp_err_t start_sampler(sigcap_stream_ctx_t *ctx, bool *current_locked, bool *voltage_locked)
+{
+    esp_err_t err = ads8681w_enter_spi_2sdo_dio(ctx->adc_i, ctx->sclk_hz);
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+    err = ads8681w_enter_spi_2sdo_dio(ctx->adc_v, ctx->sclk_hz);
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+    err = spi_device_acquire_bus(ctx->adc_i->spi_dev, portMAX_DELAY);
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+    *current_locked = true;
+    err = spi_device_acquire_bus(ctx->adc_v->spi_dev, portMAX_DELAY);
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+    *voltage_locked = true;
+    err = prime_pair(ctx);
+    return err == ESP_OK ? prime_pair(ctx) : err;
+}
+
 static void stream_core1_task(void *arg)
 {
-    sigcap_stream_ctx_t *ctx = (sigcap_stream_ctx_t *)arg;
-    ads8681w_t *ai = ctx->adc_i;
-    ads8681w_t *av = ctx->adc_v;
-
-    esp_err_t err = ads8681w_enter_spi_2sdo_dio(ai, ctx->sclk_hz);
-    if (err == ESP_OK) {
-        err = ads8681w_enter_spi_2sdo_dio(av, ctx->sclk_hz);
-    }
-    if (err != ESP_OK) {
-        ctx->init_err = err;
-        atomic_store(&ctx->failed, true);
+    sigcap_stream_ctx_t *ctx = arg;
+    bool current_locked = false;
+    bool voltage_locked = false;
+    ctx->init_err = start_sampler(ctx, &current_locked, &voltage_locked);
+    if (ctx->init_err == ESP_OK)
+    {
+        TaskHandle_t idle = xTaskGetIdleTaskHandleForCore(1);
+        const bool detached = idle != NULL && esp_task_wdt_delete(idle) == ESP_OK;
         xSemaphoreGive(ctx->ready_sem);
-        xSemaphoreGive(ctx->c1_done_sem);
-        vTaskDelete(NULL);
-        return;
-    }
-
-    spi_device_acquire_bus(ai->spi_dev, portMAX_DELAY);
-    spi_device_acquire_bus(av->spi_dev, portMAX_DELAY);
-
-    /* Prime both SPI peripherals in DIO 16-bit RX mode */
-    spi_transaction_t ti, tv;
-    memset(&ti, 0, sizeof(ti));
-    memset(&tv, 0, sizeof(tv));
-    ti.flags    = SPI_TRANS_MODE_DIO | SPI_TRANS_USE_RXDATA;
-    ti.length   = 0;
-    ti.rxlength = 16;
-    tv          = ti;
-
-    for (int p = 0; p < 2; ++p) {
-        uint32_t t0 = esp_cpu_get_cycle_count();
-        while ((GPIO.in & ctx->rvs_mask) != ctx->rvs_mask) {
-            if ((uint32_t)(esp_cpu_get_cycle_count() - t0) > ctx->rvs_timeout_cycles) break;
+        stream_core1_poll_loop(ctx);
+        if (detached)
+        {
+            esp_task_wdt_add(idle);
         }
-        GPIO.out_w1tc = ctx->cs_mask;
-        spi_device_polling_start(ai->spi_dev, &ti, portMAX_DELAY);
-        spi_device_polling_start(av->spi_dev, &tv, portMAX_DELAY);
-        spi_device_polling_end(ai->spi_dev, portMAX_DELAY);
-        spi_device_polling_end(av->spi_dev, portMAX_DELAY);
-        uint32_t t_acq = esp_cpu_get_cycle_count();
-        while ((uint32_t)(esp_cpu_get_cycle_count() - t_acq) < ctx->acq_min_cycles) {}
-        GPIO.out_w1ts = ctx->cs_mask;
+        if (ctx->spi_stuck)
+        {
+            restart_stream_fault("SPI completion");
+        }
+    }
+    else
+    {
+        xSemaphoreGive(ctx->ready_sem);
     }
 
-    /* Detach Core-1 IDLE task from TWDT while Core 1 is dedicated to IRAM polling */
-    TaskHandle_t idle1 = xTaskGetIdleTaskHandleForCore(1);
-    bool detached_wdt = (idle1 != NULL && esp_task_wdt_delete(idle1) == ESP_OK);
-
-    ctx->init_err = ESP_OK;
-    xSemaphoreGive(ctx->ready_sem);
-
-    /* Run 100% IRAM + Internal-SRAM polling loop until stop_req is signaled */
-    stream_core1_poll_loop(ctx);
-
-    if (detached_wdt) {
-        esp_task_wdt_add(idle1);
+    if (voltage_locked)
+    {
+        spi_device_release_bus(ctx->adc_v->spi_dev);
     }
-
-    spi_device_release_bus(av->spi_dev);
-    spi_device_release_bus(ai->spi_dev);
-    ads8681w_exit_spi(av);
-    ads8681w_exit_spi(ai);
-
+    if (current_locked)
+    {
+        spi_device_release_bus(ctx->adc_i->spi_dev);
+    }
+    /* exit_spi is a no-op for an ADC that never left bit-bang mode. */
+    const esp_err_t voltage = ads8681w_exit_spi(ctx->adc_v);
+    const esp_err_t current = ads8681w_exit_spi(ctx->adc_i);
+    if (voltage != ESP_OK || current != ESP_OK)
+    {
+        report_failure("ADC restore", voltage != ESP_OK ? voltage : current);
+        esp_restart();
+    }
     xSemaphoreGive(ctx->c1_done_sem);
     vTaskDelete(NULL);
 }
@@ -370,10 +432,28 @@ static void free_stream_ctx(sigcap_stream_ctx_t *ctx)
     free(ctx->psram_gaps.entries);
     if (ctx->sram_ring)   free(ctx->sram_ring);
     if (ctx->ready_sem)   vSemaphoreDelete(ctx->ready_sem);
-    if (ctx->stop_sem)    vSemaphoreDelete(ctx->stop_sem);
     if (ctx->c1_done_sem) vSemaphoreDelete(ctx->c1_done_sem);
     if (ctx->c0_done_sem) vSemaphoreDelete(ctx->c0_done_sem);
     free(ctx);
+}
+
+/* A done signal is each worker's final access to ctx. No timed-out join may fall through to free. */
+static void stop_workers(sigcap_stream_ctx_t *ctx, bool drain_started)
+{
+    atomic_store_explicit(&ctx->stop_req, true, memory_order_release);
+    const bool sampler_done = xSemaphoreTake(ctx->c1_done_sem, pdMS_TO_TICKS(2000)) == pdTRUE;
+    const bool drain_done = drain_started && xSemaphoreTake(ctx->c0_done_sem, pdMS_TO_TICKS(2000)) == pdTRUE;
+    if (!stream_can_release(sampler_done, drain_started, drain_done))
+    {
+        restart_stream_fault(sampler_done ? "drain shutdown" : "sampler shutdown");
+    }
+}
+
+static esp_err_t start_failed(sigcap_stream_ctx_t *ctx, const char *stage, esp_err_t err)
+{
+    report_failure(stage, err);
+    free_stream_ctx(ctx);
+    return err;
 }
 
 esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
@@ -427,19 +507,31 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
     }
 
     sigcap_stream_ctx_t *ctx = heap_caps_calloc(1, sizeof(*ctx), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!ctx) return ESP_ERR_NO_MEM;
+    if (!ctx)
+    {
+        return start_failed(NULL, "context", ESP_ERR_NO_MEM);
+    }
 
     ctx->sram_ring   = heap_caps_malloc(SRAM_RING_CAP * sizeof(sigcap_sample_pair_t),
                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     gaps_init(&ctx->sram_gaps, heap_caps_malloc(SRAM_GAPS * sizeof(sigcap_gap_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), SRAM_GAPS);
     gaps_init(&ctx->psram_gaps, heap_caps_malloc(PSRAM_GAPS * sizeof(sigcap_gap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT), PSRAM_GAPS);
     ctx->ready_sem   = xSemaphoreCreateBinary();
-    ctx->stop_sem    = xSemaphoreCreateBinary();
     ctx->c1_done_sem = xSemaphoreCreateBinary();
     ctx->c0_done_sem = xSemaphoreCreateBinary();
-    if (!ctx->sram_gaps.entries || !ctx->psram_gaps.entries || !ctx->sram_ring || !ctx->ready_sem || !ctx->stop_sem || !ctx->c1_done_sem || !ctx->c0_done_sem) {
-        free_stream_ctx(ctx);
-        return ESP_ERR_NO_MEM;
+    if (!ctx->sram_gaps.entries || !ctx->psram_gaps.entries || !ctx->sram_ring || !ctx->ready_sem || !ctx->c1_done_sem ||
+        !ctx->c0_done_sem)
+    {
+        const char *stage = "semaphore";
+        if (!ctx->sram_ring)
+        {
+            stage = "internal ring";
+        }
+        else if (!ctx->sram_gaps.entries || !ctx->psram_gaps.entries)
+        {
+            stage = "gap buffers";
+        }
+        return start_failed(ctx, stage, ESP_ERR_NO_MEM);
     }
 
     ctx->adc_i              = adc_i;
@@ -482,34 +574,28 @@ esp_err_t sigcap_stream_start(ads8681w_t *adc_i,
 
     BaseType_t ok1 = xTaskCreatePinnedToCore(stream_core1_task, "stream_c1", 4096, ctx,
                                              configMAX_PRIORITIES - 3, &ctx->c1_task, 1);
-    if (ok1 != pdPASS) {
-        free_stream_ctx(ctx);
-        return ESP_ERR_NO_MEM;
+    if (ok1 != pdPASS)
+    {
+        return start_failed(ctx, "sampler task", ESP_ERR_NO_MEM);
     }
 
-    if (xSemaphoreTake(ctx->ready_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
-        atomic_store_explicit(&ctx->stop_req, true, memory_order_release);
-        xSemaphoreGive(ctx->stop_sem);
-        xSemaphoreTake(ctx->c1_done_sem, pdMS_TO_TICKS(2000));
-        free_stream_ctx(ctx);
-        return ESP_ERR_TIMEOUT;
+    if (xSemaphoreTake(ctx->ready_sem, pdMS_TO_TICKS(2000)) != pdTRUE)
+    {
+        stop_workers(ctx, false);
+        return start_failed(ctx, "sampler ready", ESP_ERR_TIMEOUT);
     }
-
-    if (ctx->init_err != ESP_OK) {
-        esp_err_t err = ctx->init_err;
-        xSemaphoreTake(ctx->c1_done_sem, pdMS_TO_TICKS(1000));
-        free_stream_ctx(ctx);
-        return err;
+    if (ctx->init_err != ESP_OK)
+    {
+        stop_workers(ctx, false);
+        return start_failed(ctx, "ADC setup", ctx->init_err);
     }
 
     BaseType_t ok0 = xTaskCreatePinnedToCore(stream_core0_drain_task, "stream_c0_drain", 3072, ctx,
                                              configMAX_PRIORITIES - 4, &ctx->c0_drain_task, 0);
-    if (ok0 != pdPASS) {
-        atomic_store_explicit(&ctx->stop_req, true, memory_order_release);
-        xSemaphoreGive(ctx->stop_sem);
-        xSemaphoreTake(ctx->c1_done_sem, pdMS_TO_TICKS(2000));
-        free_stream_ctx(ctx);
-        return ESP_ERR_NO_MEM;
+    if (ok0 != pdPASS)
+    {
+        stop_workers(ctx, false);
+        return start_failed(ctx, "drain task", ESP_ERR_NO_MEM);
     }
 
     ESP_LOGI(TAG, "Core-1 IRAM-poll stream started: %u Hz (osr=%ux, cyc=%u@%uMHz, SRAM=%u + PSRAM=%u pairs)",
@@ -575,10 +661,7 @@ uint32_t sigcap_stream_read(sigcap_stream_ctx_t *ctx,
 void sigcap_stream_stop(sigcap_stream_ctx_t *ctx)
 {
     if (!ctx) return;
-    atomic_store_explicit(&ctx->stop_req, true, memory_order_release);
-    xSemaphoreGive(ctx->stop_sem);
-    xSemaphoreTake(ctx->c1_done_sem, pdMS_TO_TICKS(2000));
-    xSemaphoreTake(ctx->c0_done_sem, pdMS_TO_TICKS(2000));
+    stop_workers(ctx, true);
 
     const uint32_t mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
     s_last_stats.valid            = true;

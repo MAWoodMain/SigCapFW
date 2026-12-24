@@ -1,11 +1,4 @@
 #include "sigcap_wifi.h"
-#include "sigcap_board.h"
-#include "sigcap_http.h"
-
-#include <inttypes.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 #include "esp_event.h"
 #include "esp_log.h"
@@ -17,23 +10,35 @@
 #include "freertos/event_groups.h"
 #include "mdns.h"
 #include "nvs.h"
+#include "sigcap_board.h"
+#include "sigcap_http.h"
+#include "sigcap_recovery.h"
+
+#include <inttypes.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static const char *TAG = "sigcap_wifi";
 
 #define WIFI_NVS_NS         "sigcap_wifi"
 #define WIFI_CONNECTED_BIT  BIT0
 #define WIFI_FAIL_BIT       BIT1
-#define WIFI_MAX_RETRY      5
+#define WIFI_FOREGROUND_ATTEMPTS 5u
 
 static bool s_netif_inited = false;
 static bool s_wifi_inited  = false;
 static bool s_mdns_inited  = false;
 static bool s_is_ap        = false;
-static bool s_connected    = false;
-static bool s_connecting   = false;
-static bool s_want_sta     = false;
-static int  s_retry_count  = 0;
-static int  s_last_reason  = 0;
+static atomic_bool s_connected = false;
+static atomic_bool s_connecting = false;
+static atomic_bool s_want_sta = false;
+static atomic_uint s_retry_count = 0;
+static atomic_bool retry_pending = false;
+static esp_timer_handle_t retry_timer;
+static ESP_EVENT_DEFINE_BASE(STATION_RETRY);
+static atomic_int s_last_reason = 0;
 
 static esp_netif_t *s_sta_netif = NULL;
 static esp_netif_t *s_ap_netif  = NULL;
@@ -196,34 +201,100 @@ static void start_mdns(void)
     ESP_LOGI(TAG, "mDNS active: http://%s.local", s_cfg.hostname);
 }
 
+static void cancel_retry(void)
+{
+    atomic_store(&retry_pending, false);
+    if (retry_timer)
+    {
+        esp_timer_stop(retry_timer);
+    }
+    s_retry_count = 0;
+}
+
+/* Leave driver operations on the Wi-Fi event loop, away from the ADC timer callback. */
+static void retry_due(void *arg)
+{
+    (void)arg;
+    if (retry_pending && esp_event_post(STATION_RETRY, 0, NULL, 0, 0) != ESP_OK)
+    {
+        esp_timer_start_once(retry_timer, 1000000ULL);
+    }
+}
+
+static void schedule_retry(void)
+{
+    if (!s_want_sta || s_connected || atomic_exchange(&retry_pending, true))
+    {
+        return;
+    }
+    unsigned attempts = s_retry_count;
+    if (attempts < 7u)
+    {
+        ++attempts;
+        s_retry_count = attempts;
+    }
+    if (attempts == WIFI_FOREGROUND_ATTEMPTS)
+    {
+        /* Bound synchronous provisioning without abandoning unattended stations. */
+        xEventGroupSetBits(s_ev, WIFI_FAIL_BIT);
+    }
+    const uint32_t seconds = wifi_retry_seconds(attempts);
+    ESP_LOGW(TAG, "Station disconnected (reason=%d), retry in %u s", (int)s_last_reason, (unsigned)seconds);
+    esp_timer_stop(retry_timer);
+    if (esp_timer_start_once(retry_timer, seconds * 1000000ULL) != ESP_OK)
+    {
+        retry_pending = false;
+        ESP_LOGE(TAG, "Cannot arm station retry");
+    }
+}
+
+static void connect_station(void)
+{
+    if (s_want_sta && !s_connected)
+    {
+        s_connecting = true;
+        if (esp_wifi_connect() != ESP_OK)
+        {
+            s_connecting = false;
+            schedule_retry();
+        }
+    }
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
-    if (base == WIFI_EVENT) {
-        if (id == WIFI_EVENT_STA_START) {
-            if (s_want_sta) {
-                s_connecting = true;
-                esp_wifi_connect();
-            }
-        } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
-            wifi_event_sta_disconnected_t *ev = (wifi_event_sta_disconnected_t *)data;
+    if (base == STATION_RETRY)
+    {
+        if (atomic_exchange(&retry_pending, false))
+        {
+            connect_station();
+        }
+    }
+    else if (base == WIFI_EVENT)
+    {
+        if (id == WIFI_EVENT_STA_START)
+        {
+            cancel_retry();
+            connect_station();
+        }
+        else if (id == WIFI_EVENT_STA_DISCONNECTED && s_want_sta)
+        {
+            const wifi_event_sta_disconnected_t *ev = data;
             s_last_reason = ev ? ev->reason : 0;
             s_connected = false;
-            if (s_want_sta && s_retry_count < WIFI_MAX_RETRY) {
-                s_retry_count++;
-                s_connecting = true;
-                esp_wifi_connect();
-            } else {
-                s_connecting = false;
-                if (s_ev) xEventGroupSetBits(s_ev, WIFI_FAIL_BIT);
-            }
+            s_connecting = false;
+            xEventGroupClearBits(s_ev, WIFI_CONNECTED_BIT);
+            schedule_retry();
         }
-    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+    }
+    else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP && s_want_sta)
+    {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         s_connected = true;
         s_connecting = false;
-        s_retry_count = 0;
-        s_last_reason = 0;
+        cancel_retry();
+        xEventGroupClearBits(s_ev, WIFI_FAIL_BIT);
         ESP_LOGI(TAG, "STA IP: " IPSTR " (http://%s.local)", IP2STR(&ev->ip_info.ip), s_cfg.hostname);
         start_mdns();
         sigcap_http_start();
@@ -239,6 +310,19 @@ static esp_err_t ensure_netif_and_loop(void)
     err = esp_event_loop_create_default();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
 
+    const esp_timer_create_args_t timer_args = {.callback = retry_due, .name = "sta_retry"};
+    err = esp_timer_create(&timer_args, &retry_timer);
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+    err = esp_event_handler_register(STATION_RETRY, 0, wifi_event_handler, NULL);
+    if (err != ESP_OK)
+    {
+        esp_timer_delete(retry_timer);
+        retry_timer = NULL;
+        return err;
+    }
     s_sta_netif = esp_netif_create_default_wifi_sta();
     s_ap_netif  = esp_netif_create_default_wifi_ap();
     s_ev = xEventGroupCreate();
@@ -279,6 +363,11 @@ bool sigcap_wifi_is_active(void)
 esp_err_t sigcap_wifi_stop(void)
 {
     s_want_sta   = false;
+    cancel_retry();
+    if (s_reconn_timer)
+    {
+        esp_timer_stop(s_reconn_timer);
+    }
     s_connected  = false;
     s_connecting = false;
     s_is_ap      = false;
