@@ -2,6 +2,8 @@
 
 ESP-IDF firmware for **SigCap REV A** ([MAWoodMain/SigCapHW](https://github.com/MAWoodMain/SigCapHW)).
 
+**[Firmware updates through Home Assistant](docs/OTA.md)** require a one-time USB migration from the original single-slot layout.
+
 All flashing, diagnostics, Wi-Fi provisioning, and capture run over **native USB Serial/JTAG** (USB-C J4, GPIO19/20; **no UART0 / J5 required**) and an optional **Wi-Fi HTTP REST + raw binary API** with **mDNS** (`sigcap-<mac>.local`), **CORS**, and **Chrome Local Network Access** (`Access-Control-Allow-Private-Network: true`) ready for web apps hosted on HTTPS (e.g. GitHub Pages).
 
 - **Browser Web Flasher & Label Printer (easiest way to flash & label over USB-C)**: [https://mawoodmain.github.io/SigCapFW/](https://mawoodmain.github.io/SigCapFW/)

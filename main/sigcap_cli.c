@@ -1,3 +1,4 @@
+#include "sigcap_ota.h"
 #include "sigcap_telemetry.h"
 #include "sigcap_cli.h"
 #include "sigcap_board.h"
@@ -410,12 +411,17 @@ static int cmd_api(int argc, char **argv)
 {
     if (argc < 2) {
         cJSON *o = sigcap_json_error("usage",
-            "api status | api telemetry <get|on|off> | api log <quiet|info> | api wifi <get|scan|set|json|ap|clear|off> | "
+            "api status | api ota <pair|disable> | api telemetry <get|on|off> | api log <quiet|info> | api wifi <get|scan|set|json|ap|clear|off> | "
             "api adc <regs|read|config|testpat> | api cal <get|zero|reset> | "
             "api capture [-n N] [-r Hz] [-m bb|spi1|dio|ll] [-s MHz] [-f json|b64] | api selftest");
         sigcap_json_print_framed(o);
         cJSON_Delete(o);
         return 1;
+    }
+
+    if (argc == 3 && strcmp(argv[1], "ota") == 0)
+    {
+        return sigcap_ota_console(argv[2]);
     }
 
     if (strcmp(argv[1], "status") == 0) {

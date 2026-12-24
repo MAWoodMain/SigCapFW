@@ -1,3 +1,4 @@
+#include "sigcap_ota.h"
 #include "sigcap_state.h"
 
 #include <string.h>
@@ -29,7 +30,7 @@ esp_err_t sigcap_state_init(ads8681w_t *adc_i, ads8681w_t *adc_v, sigcap_cal_t *
 
 bool sigcap_state_lock(uint32_t timeout_ms)
 {
-    if (!s_mutex) return false;
+    if (!s_mutex || sigcap_ota_pending()) return false;
     return xSemaphoreTakeRecursive(s_mutex, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
 }
 

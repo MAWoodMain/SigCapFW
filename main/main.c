@@ -1,7 +1,9 @@
+#include "sigcap_ota.h"
 #include "sigcap_telemetry.h"
 #include <stdio.h>
 
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -24,6 +26,8 @@ static sigcap_cal_t g_cal;
 
 void app_main(void)
 {
+    sigcap_ota_boot();
+
     /* Brief settle so host USB Serial/JTAG terminal catches boot banner */
     vTaskDelay(pdMS_TO_TICKS(250));
 
@@ -38,6 +42,8 @@ void app_main(void)
     /* Initialize NVS (calibration + persistent Wi-Fi credentials) */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        /* Never erase settings to make a trial image boot. */
+        if (sigcap_ota_pending()) { esp_restart(); }
         ESP_ERROR_CHECK(nvs_flash_erase());
         err = nvs_flash_init();
     }
@@ -97,6 +103,10 @@ void app_main(void)
              SIGCAP_V_ADC_REF, esp_err_to_name(ev));
 
     /* Auto-connect Wi-Fi STA + mDNS + HTTP REST/Binary API if credentials saved in NVS */
+    if (sigcap_ota_pending() && (ei != ESP_OK || ev != ESP_OK))
+    {
+        esp_restart();
+    }
     ESP_ERROR_CHECK_WITHOUT_ABORT(sigcap_telemetry_init());
     sigcap_wifi_init_boot();
 

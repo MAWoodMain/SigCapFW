@@ -37,6 +37,7 @@ This document specifies the device interfaces intended for browser-based web app
 
 | Command | Description |
 | --- | --- |
+| `api ota pair` / `api ota disable` | USB only. Print a new private pairing key or revoke it. Plain text, never log it. See [authenticated network updates](OTA.md). |
 | `api status` | Full device status JSON (chip, fw, flash, PSRAM, power source, temp, Wi-Fi/IP/mDNS, ADC ranges, calibration, last capture ID) |
 | `api telemetry get`, `api telemetry on`, `api telemetry off` | Inspect or persist the [UDP broadcast setting](#5-one-second-udp-telemetry) |
 | `api log <quiet\|info>` | Suppress or restore background `INFO` logs |

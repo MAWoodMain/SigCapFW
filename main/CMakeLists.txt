@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "main.c"
+        "sigcap_ota.c"
         "ads8681w_proto.c"
         "ads8681w.c"
         "sigcap_platform.c"
@@ -18,6 +19,8 @@ idf_component_register(
     INCLUDE_DIRS
         "."
     PRIV_REQUIRES
+        app_update
+        esp_app_format
         console
         driver
         esp_driver_gpio

@@ -20,5 +20,5 @@ test_gaps: test_gaps.c ../main/sigcap_gaps.h
 clean:
 	rm -f test_proto test_meter test_gaps test_recovery
 
-test_recovery: test_recovery.c ../main/sigcap_recovery.h
+test_recovery: test_recovery.c ../main/sigcap_recovery.h ../main/sigcap_version.h
 	$(CC) $(CFLAGS) test_recovery.c -o test_recovery
