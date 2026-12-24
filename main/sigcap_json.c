@@ -1,13 +1,17 @@
-#include "sigcap_telemetry.h"
 #include "sigcap_json.h"
+
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "sigcap_board.h"
 #include "sigcap_platform.h"
 #include "sigcap_state.h"
 #include "sigcap_stream.h"
+#include "sigcap_telemetry.h"
 
 #include <stdio.h>
 #include <stdlib.h>
-#include "esp_system.h"
 
 static cJSON *chan_stats_to_json(const sigcap_chan_stats_t *st, uint16_t range_reg)
 {
@@ -200,6 +204,10 @@ cJSON *sigcap_json_status(void)
     cJSON_AddNumberToObject(root, "flash_bytes", info.flash_bytes);
     cJSON_AddNumberToObject(root, "psram_bytes", (double)info.psram_bytes);
     cJSON_AddNumberToObject(root, "free_internal_bytes", (double)info.free_internal_bytes);
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    cJSON_AddNumberToObject(root, "largest_internal_bytes", heap_caps_get_largest_free_block(caps));
+    cJSON_AddNumberToObject(root, "min_internal_bytes", heap_caps_get_minimum_free_size(caps));
+    cJSON_AddNumberToObject(root, "task_count", uxTaskGetNumberOfTasks());
     cJSON_AddNumberToObject(root, "free_psram_bytes", (double)info.free_psram_bytes);
     cJSON_AddNumberToObject(root, "max_capture_pairs", (double)sigcap_capture_max_pairs());
     cJSON_AddStringToObject(root, "power_source", info.pwr_mux_st == 0 ? "USB" : "IRM");

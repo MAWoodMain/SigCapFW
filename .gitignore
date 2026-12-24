@@ -20,3 +20,4 @@ __pycache__/
 *~
 test_host/test_meter
 test_host/test_gaps
+test_host/test_recovery
